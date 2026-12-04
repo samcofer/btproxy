@@ -255,6 +255,26 @@ type ScanSettinger interface {
 	ScanSetting() string
 }
 
+// AdvRadio is the controller side of advertising: the three commands one burst needs, in the order they are
+// called. Interval is in Bluetooth's 0.625 ms units. Every call returns once the controller has answered, and
+// is made one burst at a time. It is the shape internal/bleadv sends through, kept here so an adapter can
+// offer a radio without this package depending on the scheduler.
+type AdvRadio interface {
+	// SetParams sets the advertising parameters, for the legacy, non-connectable advertising the payloads
+	// of the ble_adv integration are made for.
+	SetParams(interval uint16) error
+	// SetData sets the payload advertised from now on.
+	SetData(payload []byte) error
+	// SetEnabled starts or stops advertising.
+	SetEnabled(on bool) error
+}
+
+// AdvRadioer is implemented by adapters that can advertise on their own, as the ble_adv proxy does for Home
+// Assistant. A nil radio with a nil error means this adapter cannot here, and the proxy serves without it.
+type AdvRadioer interface {
+	AdvRadio() (AdvRadio, error)
+}
+
 var (
 	// ErrNotConnected is returned for requests on a closed connection.
 	ErrNotConnected = errors.New("not connected")

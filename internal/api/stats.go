@@ -206,10 +206,17 @@ func rssBytes() (uint64, bool) {
 	return pages * uint64(os.Getpagesize()), true
 }
 
-// sendEntities answers ListEntitiesRequest.
+// sendEntities answers ListEntitiesRequest. The services come after the entities and before the done message,
+// the order ESPHome lists them in: a client that reads the services only after the done message never sees
+// them, so they are part of the stream and not a list of their own.
 func (c *client) sendEntities() {
 	for _, e := range c.s.entities {
 		c.send(e.info())
+	}
+	if c.s.adv != nil {
+		for _, s := range advServices {
+			c.send(s.info())
+		}
 	}
 	c.send(msgListEntitiesDoneResponse, nil)
 }

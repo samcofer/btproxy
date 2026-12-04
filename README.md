@@ -383,6 +383,7 @@ Home Assistant discovers it over mDNS. Otherwise add it by hand: Add integration
 | `-connections` | `3` | connection slots per adapter |
 | `-scan-mode` | `active` | `active` or `passive` |
 | `-adv-allow`, `-adv-deny`, `-adv-deny-random` | | see [Advertisement filter](#advertisement-filter) |
+| `-ble-adv` | `true` | send advertisements for Home Assistant's `ble_adv` integration, which lists `adv_svc_v1`, `adv_svc` and `setup_svc_v0` and calls them with a copied remote-control packet (kernel backend) |
 | `-scan-pause-on-connect` | `true` | stop scanning while connecting; see [Scan pause and connect retries](#scan-pause-and-connect-retries) (bluez, kernel and winrt backends) |
 | `-connect-retries` | `3` | retries of a connect that fails at once on the radio or loses the link right after; `0` disables (bluez, kernel and winrt backends) |
 | `-connect-retry-delay` | `1s` | wait before the first connect retry; doubles before each further one (bluez, kernel and winrt backends) |

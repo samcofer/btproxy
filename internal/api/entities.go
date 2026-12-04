@@ -89,6 +89,14 @@ func (s *Server) initEntities() {
 		&textSensor{entityHeader: entityHeader{"adapter_address", "Adapter address", "mdi:bluetooth-settings"},
 			value: func() string { return ble.FormatMAC(s.adapter.MAC()) }},
 	)
+	if s.adv != nil {
+		// The sensor the ha-ble-adv integration looks for to tell a proxy that can advertise from one that
+		// cannot, and to find the device its services hang off. Its state is the node name, as the
+		// component's is: the integration reads nothing else from it.
+		s.entities = append(s.entities, &textSensor{
+			entityHeader: entityHeader{"ble_adv_proxy_name", "BLE adv proxy name", "mdi:bluetooth-connect"},
+			value:        func() string { return s.cfg.Name }})
+	}
 	if as, ok := s.adapter.(ble.AdvertSourcer); ok {
 		s.entities = append(s.entities, &textSensor{
 			entityHeader: entityHeader{"advertisement_source", "Advertisement source", "mdi:access-point"},

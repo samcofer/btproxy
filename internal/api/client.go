@@ -310,8 +310,9 @@ var handlers = map[uint32]handler{
 	msgSwitchCommandRequest:         (*client).switchCommand,
 	msgButtonCommandRequest:         (*client).buttonCommand,
 	msgUpdateCommandRequest:         (*client).updateCommand,
-	msgSubscribeHAServicesRequest:   (*client).ignore, // the proxy has no services
-	msgSubscribeHAStatesRequest:     (*client).ignore, // and needs no Home Assistant states
+	msgSubscribeHAServicesRequest:   (*client).subscribeHAServices, // the ble_adv services, listed above
+	msgExecuteServiceRequest:        (*client).executeService,      // advertising on behalf of Home Assistant
+	msgSubscribeHAStatesRequest:     (*client).ignore,              // and needs no Home Assistant states
 	msgSubscribeLogsRequest:         (*client).subscribeLogsRequest,
 	msgNoiseEncryptionSetKeyRequest: (*client).setKeyRequest,
 	msgSubscribeBTAdvertisements:    (*client).subscribeAdvertisements,

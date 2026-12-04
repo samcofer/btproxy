@@ -207,11 +207,12 @@ func (a *app) run() {
 		if len(nodes) > 1 {
 			nlog = log.With("node", n.name)
 		}
+		adv := startAdv(nlog, adapter, a.boolean("ble-adv"))
 		srv := api.NewServer(api.Config{
 			Name: n.name, FriendlyName: n.friendly, MAC: m, BTMAC: bt, SuggestedArea: a.str("area"),
 			Version: esphomeVersion, ProjectVersion: version, MaxConnections: slots, ScanMode: mode,
 			Logs: a.logs, Backend: backend, Adapter: n.adapter,
-			EncryptionKey: key, SetKey: setKey, AdvFilter: advFilter, Update: updates,
+			EncryptionKey: key, SetKey: setKey, AdvFilter: advFilter, Adv: adv, Update: updates,
 			Restart: func() { a.stop("restart requested through the API", true) },
 			LastProblem: func() string {
 				line, _ := a.problems.lastProblem()
