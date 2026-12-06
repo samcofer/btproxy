@@ -245,11 +245,12 @@ func serviceCall(key uint32, args ...any) []byte {
 
 // TestAdvServiceCallUnits drives a real adv_svc_v1 call from Home Assistant through the server to the radio,
 // and checks the units the scheduler works in. Every duration these services carry is in milliseconds, as the
-// component reads them: an interval of 10 means 10 ms, which is the interval a codec such as fanlamp
-// configures. The component raises that to its 20 ms floor and multiplies by 1.6, so the controller is given
-// 0x0020 in its 0.625 ms units; the proxy must arrive at the same figure. Read as seconds instead, the
-// interval became 10 s and the burst ten minutes long, so a lamp asking for a burst of dozens of packets got
-// one. The burst is duration*repeat = 600 ms either way in the request; only the unit makes it a burst.
+// component reads them: an interval of 10 means 10 ms, which is the interval an entry is configured with
+// (measured on a Lamp Smart Pro lamp, the lampsmart_pro_v1/r2 codec of the fanlamp module, driven through
+// the proxy). The component raises that to its 20 ms floor and multiplies by 1.6, so the controller is given 0x0020 in its 0.625 ms units; the proxy must arrive
+// at the same figure. Read as seconds instead, the interval became 10 s and the burst ten minutes long, so a
+// lamp asking for a burst of dozens of packets got one. The burst is duration*repeat = 600 ms either way in
+// the request; only the unit makes it a burst.
 func TestAdvServiceCallUnits(t *testing.T) {
 	v1 := advServices[2]
 	if v1.name != svcAdvV1 {
