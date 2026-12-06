@@ -25,8 +25,9 @@ const MaxPayload = 31
 // and a payload. The component drops shorter ones, which carry nothing the integration can decode.
 const minViable = 5
 
-// The advertising interval is clamped to Bluetooth's 20 ms..10.24 s, and set to interval*1.6 in the
-// controller's 0.625 ms units, which leaves the scanner a window of its own.
+// The advertising interval is clamped to 20 ms..10.24 s before the factor, as the component clamps it, and
+// set to interval*1.6 in the controller's 0.625 ms units, which leaves the scanner a window of its own. A
+// codec asking for 10 ms is therefore sent at 20 ms * 1.6 = 0x20, the same as the component sends it.
 const (
 	MinInterval = 20 * time.Millisecond
 	MaxInterval = 10240 * time.Millisecond

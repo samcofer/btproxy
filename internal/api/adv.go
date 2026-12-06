@@ -206,9 +206,13 @@ func text(args []callArg, i int) string {
 	return ""
 }
 
-// seconds turns the seconds a service is called with into a duration. A negative or absurd value is clamped
-// by the scheduler, which is where the interval's own limits live.
-func seconds(v float64) time.Duration { return time.Duration(v * float64(time.Second)) }
+// millis turns the milliseconds a service is called with into a duration. Every duration the ble_adv services
+// carry is in milliseconds: the component logs them as such and clamps the interval to 20..10240, bounds that
+// are only meaningful in milliseconds, and Home Assistant fills the call from an interval configured as 10,
+// meaning 10 ms. Taken as seconds, that is a 10 s advertising interval with a burst minutes long, which puts
+// one packet on air where the component puts dozens, and a lamp that needs several to catch one stays dark.
+// A negative or absurd value is clamped by the scheduler, which is where the interval's own limits live.
+func millis(v float64) time.Duration { return time.Duration(v * float64(time.Millisecond)) }
 
 // executeService handles ExecuteServiceRequest: one call of a ble_adv service, by the key it was listed with.
 // An unknown key is ignored, as an unknown switch or button key is.
@@ -241,16 +245,16 @@ func (c *client) executeService(f Frame) bool {
 			cids = append(cids, uint16(v))
 		}
 		macs := strs(args, 2)
-		adv.Setup(seconds(num(args, 0)), cids, macs)
+		adv.Setup(millis(num(args, 0)), cids, macs)
 		c.log.Debug("advertisement filters set", "cids", len(cids), "macs", len(macs),
-			"ignore_for", seconds(num(args, 0)))
+			"ignore_for", millis(num(args, 0)))
 	case svcAdv:
 		// The component turns a plain call into the repeated one: the duration covers the repeats.
 		raw := text(args, 0)
-		c.advertise(adv, raw, seconds(num(args, 1))/advRepeats, advRepeats, []string{raw}, 0)
+		c.advertise(adv, raw, millis(num(args, 1))/advRepeats, advRepeats, []string{raw}, 0)
 	case svcAdvV1:
-		c.advertise(adv, text(args, 0), seconds(num(args, 1)), int(num(args, 2)),
-			strs(args, 3), seconds(num(args, 4)))
+		c.advertise(adv, text(args, 0), millis(num(args, 1)), int(num(args, 2)),
+			strs(args, 3), millis(num(args, 4)))
 	}
 	return true
 }

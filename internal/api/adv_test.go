@@ -3,9 +3,16 @@ package api
 import (
 	"bytes"
 	"math"
+	"net"
+	"reflect"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/yuzi-co/btproxy/internal/ble"
+	"github.com/yuzi-co/btproxy/internal/bleadv"
+	"github.com/yuzi-co/btproxy/internal/logx"
 )
 
 // TestAdvServices checks the service descriptions against api.proto. Home Assistant builds its calls from what
@@ -79,7 +86,7 @@ func TestDecExecuteService(t *testing.T) {
 	arg.str(4, "0201061AFF4C000215") // raw
 	raw := arg.b
 	var dur enc
-	dur.fixed32(3, math.Float32bits(0.25)) // duration, in seconds
+	dur.fixed32(3, math.Float32bits(10)) // duration, in milliseconds
 	var rep enc
 	rep.fixed32(3, math.Float32bits(3)) // repeat
 	var ign enc
@@ -106,8 +113,8 @@ func TestDecExecuteService(t *testing.T) {
 	if got := text(args, 0); got != "0201061AFF4C000215" {
 		t.Errorf("raw = %q", got)
 	}
-	if got := num(args, 1); got != 0.25 {
-		t.Errorf("duration = %v, want 0.25", got)
+	if got := num(args, 1); got != 10 {
+		t.Errorf("duration = %v, want 10", got)
 	}
 	if got := num(args, 2); got != 3 {
 		t.Errorf("repeat = %v, want 3", got)
@@ -172,4 +179,151 @@ func TestDecAdvPayload(t *testing.T) {
 			t.Errorf("%q was accepted", s)
 		}
 	}
+}
+
+// advRadio records what the scheduler asks of the controller, standing in for the HCI advertiser.
+type advRadio struct {
+	mu       sync.Mutex
+	params   []uint16      // the advertising interval of each burst, in the controller's 0.625 ms units
+	payloads [][]byte      // the payload of each burst
+	enabled  []bool        // every on/off the controller was asked for
+	wake     chan struct{} // signalled, once per burst, when the radio has the payload
+}
+
+func (r *advRadio) SetParams(interval uint16) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.params = append(r.params, interval)
+	return nil
+}
+
+func (r *advRadio) SetData(payload []byte) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.payloads = append(r.payloads, bytes.Clone(payload))
+	select {
+	case r.wake <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+func (r *advRadio) SetEnabled(on bool) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.enabled = append(r.enabled, on)
+	return nil
+}
+
+func (r *advRadio) snapshot() (params []uint16, payloads [][]byte, enabled []bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]uint16(nil), r.params...), append([][]byte(nil), r.payloads...), append([]bool(nil), r.enabled...)
+}
+
+// serviceCall encodes an ExecuteServiceRequest for the ble_adv service with the given key, with one argument
+// per value: a float32 or a string, in the shape the service declares for that position.
+func serviceCall(key uint32, args ...any) []byte {
+	var m enc
+	m.fixed32(1, key)
+	for _, a := range args {
+		var arg enc
+		switch v := a.(type) {
+		case float32:
+			arg.fixed32(3, math.Float32bits(v))
+		case int:
+			arg.fixed32(3, math.Float32bits(float32(v)))
+		case string:
+			arg.str(4, v)
+		default:
+			panic("serviceCall: unsupported argument type " + reflect.TypeOf(a).String())
+		}
+		m.msg(2, arg.b)
+	}
+	return m.b
+}
+
+// TestAdvServiceCallUnits drives a real adv_svc_v1 call from Home Assistant through the server to the radio,
+// and checks the units the scheduler works in. Every duration these services carry is in milliseconds, as the
+// component reads them: an interval of 10 means 10 ms, which is the interval a codec such as fanlamp
+// configures. The component raises that to its 20 ms floor and multiplies by 1.6, so the controller is given
+// 0x0020 in its 0.625 ms units; the proxy must arrive at the same figure. Read as seconds instead, the
+// interval became 10 s and the burst ten minutes long, so a lamp asking for a burst of dozens of packets got
+// one. The burst is duration*repeat = 600 ms either way in the request; only the unit makes it a burst.
+func TestAdvServiceCallUnits(t *testing.T) {
+	v1 := advServices[2]
+	if v1.name != svcAdvV1 {
+		t.Fatalf("service %s, want %s", v1.name, svcAdvV1)
+	}
+	radio := &advRadio{wake: make(chan struct{}, 4)}
+	adv := bleadv.New(bleadv.Config{Log: logx.Discard()}, radio)
+	go adv.Run(nil) // until the process ends; the burst under test ends on its own well before
+
+	s := NewServer(Config{Name: "test", Adv: adv}, testAdapter{}, logx.Discard())
+	// newClient starts the writer on the connection, as the server does for a client it has accepted, so the
+	// connection has to be real; the other end is never read, the call below is handled in this goroutine.
+	local, remote := net.Pipe()
+	t.Cleanup(func() { local.Close(); remote.Close() })
+	c := newClient(s, local, logx.Discard())
+
+	// A 31-byte advertisement, the longest a legacy one carries and the length the codecs send. It is built
+	// to that length rather than counted by hand, so the test cannot drift.
+	raw := "0201061AFF6165" + strings.Repeat("B6", 31-7)
+	if got := len(mustPayload(t, raw)); got != 31 {
+		t.Fatalf("test payload is %d bytes, want 31", got)
+	}
+	if !c.handle(Frame{Type: msgExecuteServiceRequest, Payload: serviceCall(v1.key(), raw, 10, 60, raw, 0)}) {
+		t.Fatal("the call was rejected")
+	}
+
+	// The scheduler starts the burst on its next tick; wait for the radio to have the payload.
+	select {
+	case <-radio.wake:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the radio never received the payload")
+	}
+	params, payloads, _ := radio.snapshot()
+	if len(params) != 1 {
+		t.Fatalf("%d bursts started, want 1", len(params))
+	}
+	if got, payload := params[0], payloads[0]; got != 0x0020 || len(payload) != 31 {
+		t.Errorf("interval %#06x, payload %d bytes; want 0x0020 (10 ms raised to the 20 ms floor, * 1.6), 31 bytes",
+			got, len(payload))
+	}
+
+	// What the unit error changed is the length of the burst: duration*repeat. In milliseconds it is 600 ms,
+	// and the controller is asked to stop within a second. Read as seconds it was 600 s, and nothing stopped
+	// it in that time, which is the one packet on air where the lamp expected dozens.
+	select {
+	case <-stopped(radio):
+	case <-time.After(2 * time.Second):
+		_, _, enabled := radio.snapshot()
+		t.Fatalf("burst still on air after 2 s; enabled = %v, want it stopped after 600 ms", enabled)
+	}
+}
+
+// mustPayload decodes a hex payload the way a service call does, failing the test if it is not one.
+func mustPayload(t *testing.T, s string) []byte {
+	t.Helper()
+	b, err := decAdvPayload(s)
+	if err != nil {
+		t.Fatalf("bad payload %q: %v", s, err)
+	}
+	return b
+}
+
+// stopped returns a channel that is closed once the radio has been told to advertise and then to stop.
+func stopped(r *advRadio) <-chan struct{} {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			_, _, enabled := r.snapshot()
+			if len(enabled) >= 2 && !enabled[len(enabled)-1] {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
+	return done
 }
