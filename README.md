@@ -397,6 +397,7 @@ Home Assistant discovers it over mDNS. Otherwise add it by hand: Add integration
 | `-config` | Windows: `%LOCALAPPDATA%\btproxy\config.json` | settings file |
 | `-ui` | Windows: 127.0.0.1, free port | settings page address; needs a password, see [Settings page](#settings-page) |
 | `-ui-password`, `-ui-password-file` | | settings page password; also `$BTPROXY_UI_PASSWORD` |
+| `-ha-controls` | `true` | offer the Scanning switch and the restart buttons in Home Assistant; `false` when the host that runs btproxy controls it |
 | `-status-file` | | status as JSON, for scripts and the LuCI page; see [Status file](#status-file) |
 | `-debug` | `false` | debug logging |
 | `-tray` | on when there is no console | Windows tray icon |

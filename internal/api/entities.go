@@ -81,7 +81,7 @@ func entityKey(id string) uint32 {
 
 // initEntities lists the entities that are not sensors, after them. The restart buttons are disabled by
 // default in Home Assistant, because without an encryption key any host that can reach the API could press
-// them.
+// them. HideControls leaves out the scanning switch and the restart buttons.
 func (s *Server) initEntities() {
 	s.entities = append(s.entities,
 		&binarySensor{entityHeader: entityHeader{"bluetooth_stack", "Bluetooth stack", "mdi:bluetooth"},
@@ -108,20 +108,22 @@ func (s *Server) initEntities() {
 				return "none"
 			}})
 	}
-	s.entities = append(s.entities, &scanSwitch{entityHeader{scanSwitchID, "Scanning", "mdi:bluetooth-audio"}, s})
-	if s.cfg.Restart != nil {
-		s.entities = append(s.entities, &button{entityHeader{"restart_proxy", "Restart proxy", "mdi:restart"},
-			s.restartProxy})
-	}
-	if sr, ok := s.adapter.(ble.StackRestarter); ok && sr.StackRestartable() {
-		s.entities = append(s.entities, &button{
-			entityHeader{"restart_bluetooth", "Restart Bluetooth stack", "mdi:bluetooth-off"},
-			func(c *client) {
-				c.log.Info("Bluetooth stack restart requested through the API")
-				if err := sr.RestartStack(); err != nil {
-					c.log.Warn("Bluetooth stack not restarted", "err", err)
-				}
-			}})
+	if !s.cfg.HideControls {
+		s.entities = append(s.entities, &scanSwitch{entityHeader{scanSwitchID, "Scanning", "mdi:bluetooth-audio"}, s})
+		if s.cfg.Restart != nil {
+			s.entities = append(s.entities, &button{entityHeader{"restart_proxy", "Restart proxy", "mdi:restart"},
+				s.restartProxy})
+		}
+		if sr, ok := s.adapter.(ble.StackRestarter); ok && sr.StackRestartable() {
+			s.entities = append(s.entities, &button{
+				entityHeader{"restart_bluetooth", "Restart Bluetooth stack", "mdi:bluetooth-off"},
+				func(c *client) {
+					c.log.Info("Bluetooth stack restart requested through the API")
+					if err := sr.RestartStack(); err != nil {
+						c.log.Warn("Bluetooth stack not restarted", "err", err)
+					}
+				}})
+		}
 	}
 	if s.cfg.Update != nil {
 		s.entities = append(s.entities, &updateEntity{entityHeader{updateID, "Firmware", ""}, s.cfg.Update})
@@ -191,7 +193,7 @@ func (c *client) switchCommand(f Frame) bool {
 			on = f.v != 0
 		}
 	}
-	if key == entityKey(scanSwitchID) {
+	if key == entityKey(scanSwitchID) && !c.s.cfg.HideControls {
 		c.s.setScanning(c, on)
 	} else {
 		c.log.Debug("command for an unknown switch", "key", key)
