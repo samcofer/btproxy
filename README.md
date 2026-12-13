@@ -560,6 +560,10 @@ role; `-adapter`, `-bond-dir`, `-agent`, `-stall-timeout`, `-bluetoothd-restart`
 - Without a console, logs go to `%LOCALAPPDATA%\btproxy\btproxy.log` (rotated at 1 MB to `btproxy.log.1`,
   crash traces included); start errors show a message box.
 - One instance per listen address; a second one says so and exits.
+- An API port that another program holds, or that Windows reserved, does not stop the proxy: it logs why, shows
+  "API port blocked" in the tray and on the settings page, and tries again (after 1, 2, 5 and 10 s, then every
+  30 s) until the port is free. Other bind errors stop it. On Linux every bind error stops it, a port in use
+  too: there that is most likely another btproxy on the same adapter.
 - Windows reserves blocks of TCP ports at boot for Hyper-V, WSL and Docker, inside the dynamic port range. Where
   that range starts low (1024 on some PCs, rather than 49152), a block can land on 6053, and the proxy cannot
   bind it until the block is freed. btproxy warns at start when the API or metrics port is in the dynamic range,
@@ -925,8 +929,6 @@ Integrations can request other parameters on a live connection (aioesphomeapi
 - CCCD writes turn notifications on and off through BlueZ or Windows, and the kernel backend writes the CCCD itself;
   cache clearing keeps bonds.
 - Connecting does not depend on the proxy's scan, so it works in passive mode and during the pause.
-- An API port that cannot be bound does not stop the proxy: it logs why, shows "API port blocked" in the tray
-  and on the settings page, and tries again (after 1, 2, 5 and 10 s, then every 30 s) until the port is free.
 - Home Assistant tells Bluetooth proxies apart by their Bluetooth address. Some controllers, such as the nRF
   radio in MikroTik's hAP be3 Media, have no public address and read `00:00:00:00:00:00`; two such proxies would
   collide, so give each its own with `-bt-mac`. btproxy warns at start when an adapter has no address.

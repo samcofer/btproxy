@@ -130,3 +130,13 @@ func warnPorts(log *logx.Logger, addrs string) {
 		}
 	}
 }
+
+// listenRetries tells that a failure to bind the API port may be waited out (listenRetryable).
+const listenRetries = true
+
+// listenRetryable tells whether a failure to bind the API port can clear by itself: the port is in a block
+// Windows reserved (WSAEACCES), or another program listens on it. Another btproxy on the same address cannot
+// be that program: oneInstance stops a second one before it gets here.
+func listenRetryable(err error) bool {
+	return errors.Is(err, windows.WSAEACCES) || errors.Is(err, windows.WSAEADDRINUSE)
+}

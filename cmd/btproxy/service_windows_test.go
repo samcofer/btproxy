@@ -245,7 +245,8 @@ func TestServiceStatusLine(t *testing.T) {
 		m    map[string]string
 		want string
 	}{
-		{map[string]string{"Home Assistant": "1 client connected", "Connections": "2", "Advertisements": "12.4/s"},
+		{map[string]string{"Home Assistant": "1 client connected", "Connections": "2", "Advertisements": "12.4/s",
+			"API port blocked": "none"},
 			"Service: 1 client, 2 connections, 12.4 adverts/s"},
 		{map[string]string{"Scanner": "failed (Bluetooth off or unavailable?)"}, "Service: Bluetooth error, scanning stopped"},
 		{map[string]string{"Scanner": "failed", "API port blocked": ":6053"},

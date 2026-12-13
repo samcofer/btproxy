@@ -213,7 +213,7 @@ func serviceStatusLine(m map[string]string) string {
 	if m == nil {
 		return "Service running"
 	}
-	if b := m["API port blocked"]; b != "" {
+	if b := m["API port blocked"]; b != "" && b != "none" {
 		return "Service: API port blocked: " + b
 	}
 	if strings.HasPrefix(m["Scanner"], "failed") {

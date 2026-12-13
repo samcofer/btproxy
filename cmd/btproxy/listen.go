@@ -10,9 +10,10 @@ import (
 // listenRetry is the wait before each new try to bind a blocked API port; the last one repeats.
 var listenRetry = []time.Duration{time.Second, 2 * time.Second, 5 * time.Second, 10 * time.Second, 30 * time.Second}
 
-// listenBlocked waits for addr, which failed to bind with err, and returns its listener. Exiting instead would
-// not help: the port stays taken (a Windows excluded range lasts until the next boot), and a service would be
-// restarted over and over. The node shows as blocked in the tray and on the settings page meanwhile.
+// listenBlocked waits for addr, which failed to bind with err (listenRetryable), and returns its listener.
+// Exiting instead would not help: the port stays taken (a Windows excluded range lasts until the next boot),
+// and a service would be restarted over and over. The node shows as blocked in the tray and on the settings
+// page meanwhile.
 func (a *app) listenBlocked(node, addr string, err error) net.Listener {
 	args := []any{"node", node, "listen", addr, "err", err}
 	if hint := listenHint(err, addr); hint != "" {

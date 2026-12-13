@@ -221,10 +221,13 @@ func (a *app) run() {
 			a.addNode(n.name, adapter, l, srv)
 			go func() { served <- srv.Serve(l) }()
 		}
-		if l, err := net.Listen("tcp", n.listen); err == nil {
+		switch l, err := net.Listen("tcp", n.listen); {
+		case err == nil:
 			serve(l)
-		} else {
+		case listenRetryable(err):
 			go func() { serve(a.listenBlocked(n.name, n.listen, err)) }()
+		default:
+			fatal(log, "listen", "adapter", n.adapter, "err", err)
 		}
 	}
 	if updr != nil {

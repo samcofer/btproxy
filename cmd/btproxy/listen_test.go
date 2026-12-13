@@ -8,43 +8,31 @@ import (
 	"time"
 )
 
-// An API port that another program holds does not stop the proxy: it keeps trying, and serves once the port
-// is free. A Windows service used to exit and be restarted thousands of times (#134).
-func TestListenRetriesBlockedPort(t *testing.T) {
-	busy, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	listen := busy.Addr().String()
-	p := startProxy(t, nil, "-backend", "fake", "-mdns=false", "-name", "proxy", "-mac", "02:00:00:00:00:01",
-		"-listen", listen)
-	p.waitLog(t, "API port blocked")
-	busy.Close()
-	p.waitLog(t, "btproxy started")
-	if _, err := queryDeviceInfo(listen); err != nil {
-		t.Errorf("API not served: %v", err)
-	}
-	if p.cmd.ProcessState != nil {
-		t.Errorf("proxy exited: %v", p.cmd.ProcessState)
-	}
-}
-
 // The settings page, and the status file built from it, name the API addresses that are not served yet.
 func TestStatusShowsBlockedPort(t *testing.T) {
 	a, err := newTestApp(t, "-name", "proxy")
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.blocked = []string{":6053"}
-	for _, kv := range (settingsPage{a}).Status() {
-		if kv.Key == "API port blocked" {
-			if !strings.Contains(kv.Value, ":6053") {
-				t.Errorf("value %q", kv.Value)
-			}
-			return
+	status := func() map[string]string {
+		m := map[string]string{}
+		for _, kv := range (settingsPage{a}).Status() {
+			m[kv.Key] = kv.Value
 		}
+		return m
 	}
-	t.Error("no API port blocked line")
+	// The page updates the rows it has every few seconds, and adds none: the rows are there from the start.
+	// Only Windows waits for a blocked port; elsewhere the row would always read none.
+	if m := status(); m["Serving"] != "none" || listenRetries && m["API port blocked"] != "none" {
+		t.Errorf("nothing blocked or served: %v", m)
+	}
+	if _, ok := status()["API port blocked"]; ok != listenRetries {
+		t.Errorf("API port blocked row: %v", ok)
+	}
+	a.blocked = []string{":6053"}
+	if m := status(); listenRetries && m["API port blocked"] != ":6053" {
+		t.Errorf("blocked: %v", m)
+	}
 }
 
 // listenBlocked lists the address as blocked while it waits, logs why, and clears it once the port is bound.

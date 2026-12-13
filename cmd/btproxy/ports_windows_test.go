@@ -74,3 +74,36 @@ func TestWarnPorts(t *testing.T) {
 		t.Errorf("last problem %q", line)
 	}
 }
+
+// An API port that another program holds does not stop the proxy: it keeps trying, and serves once the port
+// is free. A Windows service used to exit and be restarted thousands of times (#134).
+func TestListenRetriesBlockedPort(t *testing.T) {
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listen := busy.Addr().String()
+	p := startProxy(t, nil, "-backend", "fake", "-mdns=false", "-name", "proxy", "-mac", "02:00:00:00:00:01",
+		"-listen", listen)
+	p.waitLog(t, "API port blocked")
+	busy.Close()
+	p.waitLog(t, "btproxy started")
+	if _, err := queryDeviceInfo(listen); err != nil {
+		t.Errorf("API not served: %v", err)
+	}
+	if p.cmd.ProcessState != nil {
+		t.Errorf("proxy exited: %v", p.cmd.ProcessState)
+	}
+}
+
+// Windows refuses a port in a reserved block, or one another program holds, until it is freed: those are tried
+// again. Any other error is a setting to fix, and stops the proxy.
+func TestListenRetryable(t *testing.T) {
+	for errno, want := range map[windows.Errno]bool{
+		windows.WSAEACCES: true, windows.WSAEADDRINUSE: true, windows.WSAEADDRNOTAVAIL: false, windows.WSAEINVAL: false,
+	} {
+		if got := listenRetryable(bindErr(errno)); got != want {
+			t.Errorf("%v: %v, want %v", errno, got, want)
+		}
+	}
+}

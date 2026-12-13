@@ -758,16 +758,23 @@ func (p settingsPage) Status() []ui.KV {
 		{Key: "Advertisements", Value: strconv.FormatFloat(float64(st.AdvertRate), 'f', 1, 32) + "/s"},
 		{Key: "Scanner", Value: scanner},
 	}
+	// Both rows are always there: the open page updates the rows it has, and adds or removes none.
+	serving := "none"
 	if len(nodes) > 0 {
 		var names []string
 		for _, n := range nodes {
 			names = append(names, n.name+" on "+n.addr)
 		}
-		kv = append(kv, ui.KV{Key: "Serving", Value: strings.Join(names, ", ")})
+		serving = strings.Join(names, ", ")
 	}
-	if blocked := a.blockedAddrs(); len(blocked) > 0 {
-		// Why is in the log and under Last problem; the control tray shows the value as it is.
-		kv = append(kv, ui.KV{Key: "API port blocked", Value: strings.Join(blocked, ", ")})
+	kv = append(kv, ui.KV{Key: "Serving", Value: serving})
+	if listenRetries {
+		// Why is in the log and under Last problem; the control tray shows the addresses as they are.
+		blocked := "none"
+		if b := a.blockedAddrs(); len(b) > 0 {
+			blocked = strings.Join(b, ", ")
+		}
+		kv = append(kv, ui.KV{Key: "API port blocked", Value: blocked})
 	}
 	last := "none"
 	if line, at := a.problems.lastProblem(); line != "" {
