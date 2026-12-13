@@ -51,3 +51,12 @@ func restartSelf(env []string) error {
 	}
 	return syscall.Exec(exe, os.Args, env)
 }
+
+// listenHint explains a failure to bind the API port; nothing to add here.
+func listenHint(error, string) string { return "" }
+
+// checkPorts refuses listen addresses whose port the system keeps for itself; nothing to check here.
+func checkPorts(string) error { return nil }
+
+// warnPorts warns of API and metrics ports the system may take; nothing to check here.
+func warnPorts(*logx.Logger, string) {}

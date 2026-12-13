@@ -237,3 +237,22 @@ func TestServiceStopDuringRestart(t *testing.T) {
 		}
 	}
 }
+
+// The control tray turns the running service's status into its menu line; a blocked API port comes first,
+// since Home Assistant cannot reach the proxy at all.
+func TestServiceStatusLine(t *testing.T) {
+	for _, c := range []struct {
+		m    map[string]string
+		want string
+	}{
+		{map[string]string{"Home Assistant": "1 client connected", "Connections": "2", "Advertisements": "12.4/s"},
+			"Service: 1 client, 2 connections, 12.4 adverts/s"},
+		{map[string]string{"Scanner": "failed (Bluetooth off or unavailable?)"}, "Service: Bluetooth error, scanning stopped"},
+		{map[string]string{"Scanner": "failed", "API port blocked": ":6053"},
+			"Service: API port blocked: :6053"},
+	} {
+		if got := serviceStatusLine(c.m); got != c.want {
+			t.Errorf("%v: %q, want %q", c.m, got, c.want)
+		}
+	}
+}

@@ -427,6 +427,7 @@ type app struct {
 	config     map[string]string // the settings file as loaded or last saved
 	configErr  error
 	nodes      []appNode
+	blocked    []string // listen addresses that could not be bound yet
 	responders []*mdns.Responder
 	uiAddr     string // the settings page's address, once it serves
 	uiToken    string
@@ -723,8 +724,11 @@ func plural(n int, one string) string {
 	return strconv.Itoa(n) + " " + one + "s"
 }
 
-// statusText is the one-line status of the tray menu.
-func statusText(st api.Status, nodes int) string {
+// statusText is the one-line status of the tray menu. blocked are the API addresses not bound yet.
+func statusText(st api.Status, nodes int, blocked []string) string {
+	if len(blocked) > 0 {
+		return "API port blocked: " + strings.Join(blocked, ", ")
+	}
 	if nodes == 0 {
 		return "Starting"
 	}
@@ -760,6 +764,10 @@ func (p settingsPage) Status() []ui.KV {
 			names = append(names, n.name+" on "+n.addr)
 		}
 		kv = append(kv, ui.KV{Key: "Serving", Value: strings.Join(names, ", ")})
+	}
+	if blocked := a.blockedAddrs(); len(blocked) > 0 {
+		// Why is in the log and under Last problem; the control tray shows the value as it is.
+		kv = append(kv, ui.KV{Key: "API port blocked", Value: strings.Join(blocked, ", ")})
 	}
 	last := "none"
 	if line, at := a.problems.lastProblem(); line != "" {
@@ -852,6 +860,13 @@ func (p settingsPage) Save(values map[string]string) (map[string]string, bool, e
 	for k := range errs {
 		if _, edited := values[k]; !edited {
 			delete(errs, k) // a problem in a locked field is not the form's to fix
+		}
+	}
+	for _, k := range []string{"listen", "metrics"} {
+		if v, ok := values[k]; ok && errs[k] == "" && v != a.flagValue(k) {
+			if err := checkPorts(v); err != nil {
+				errs[k] = err.Error()
+			}
 		}
 	}
 	if v, ok := values["autostart"]; ok && len(errs) == 0 {

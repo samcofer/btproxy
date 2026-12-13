@@ -143,18 +143,17 @@ func (a *app) run() {
 	// The update entity, one source for every node; nil (an interface without a value) leaves it out.
 	var updates api.UpdateSource
 	var updr *updater
-	var servers []*api.Server
 	if updateWanted(version, a.boolean("update-check")) { // before the source, which reads the package lists
 		if src, ok := platformUpdateSource(); ok {
 			updr = newUpdater(version, src, log)
 			updates = updr
 		}
 	}
+	go warnPorts(log, listen+","+a.str("metrics")) // runs netsh on Windows: not in the way of the start
 	btMAC, err := parseBTMAC(a.str("bt-mac"))
 	if err != nil {
 		fatal(log, "bt-mac", "err", err)
 	}
-	var responders []*mdns.Responder
 	macs := map[string]string{}
 	served := make(chan error, len(nodes))
 	for i, n := range nodes {
@@ -189,45 +188,48 @@ func (a *app) run() {
 				"its address is also its unique id, so a second such adapter stops the proxy", "adapter", n.adapter)
 		}
 
-		l, err := net.Listen("tcp", n.listen)
-		if err != nil {
-			fatal(log, "listen", "adapter", n.adapter, "err", err)
-		}
-		if key == nil && !loopbackAddr(l.Addr().String()) {
-			log.Warn(notEncryptedWarning, "listen", l.Addr().String())
-		}
-		log.Info("btproxy started", "version", version, "listen", l.Addr().String(), "name", n.name,
-			"adapter", n.adapter, "bt_mac", ble.FormatMAC(cmp.Or(bt, adapter.MAC())), "connections", slots, "encryption", key != nil)
-		if a.boolean("mdns") {
-			if r := startMDNS(log, n.name, n.friendly, m, l.Addr().(*net.TCPAddr).Port, a.str("mdns-iface"), key != nil); r != nil {
-				responders = append(responders, r)
+		// serve starts the API on l. A blocked port leaves it to a goroutine that waits for the port, while
+		// the other nodes, the settings page and the tray come up and say why the API is missing.
+		serve := func(l net.Listener) {
+			if key == nil && !loopbackAddr(l.Addr().String()) {
+				log.Warn(notEncryptedWarning, "listen", l.Addr().String())
 			}
+			log.Info("btproxy started", "version", version, "listen", l.Addr().String(), "name", n.name,
+				"adapter", n.adapter, "bt_mac", ble.FormatMAC(cmp.Or(bt, adapter.MAC())), "connections", slots, "encryption", key != nil)
+			if a.boolean("mdns") {
+				if r := startMDNS(log, n.name, n.friendly, m, l.Addr().(*net.TCPAddr).Port, a.str("mdns-iface"), key != nil); r != nil {
+					a.mu.Lock()
+					a.responders = append(a.responders, r)
+					a.mu.Unlock()
+				}
+			}
+			nlog := log
+			if len(nodes) > 1 {
+				nlog = log.With("node", n.name)
+			}
+			srv := api.NewServer(api.Config{
+				Name: n.name, FriendlyName: n.friendly, MAC: m, BTMAC: bt, SuggestedArea: a.str("area"),
+				Version: esphomeVersion, ProjectVersion: version, MaxConnections: slots, ScanMode: mode,
+				Logs: a.logs, Backend: backend, Adapter: n.adapter,
+				EncryptionKey: key, SetKey: setKey, AdvFilter: advFilter, Update: updates,
+				Restart: func() { a.stop("restart requested through the API", true) },
+				LastProblem: func() string {
+					line, _ := a.problems.lastProblem()
+					return line
+				},
+			}, adapter, nlog)
+			a.addNode(n.name, adapter, l, srv)
+			go func() { served <- srv.Serve(l) }()
 		}
-		nlog := log
-		if len(nodes) > 1 {
-			nlog = log.With("node", n.name)
+		if l, err := net.Listen("tcp", n.listen); err == nil {
+			serve(l)
+		} else {
+			go func() { serve(a.listenBlocked(n.name, n.listen, err)) }()
 		}
-		srv := api.NewServer(api.Config{
-			Name: n.name, FriendlyName: n.friendly, MAC: m, BTMAC: bt, SuggestedArea: a.str("area"),
-			Version: esphomeVersion, ProjectVersion: version, MaxConnections: slots, ScanMode: mode,
-			Logs: a.logs, Backend: backend, Adapter: n.adapter,
-			EncryptionKey: key, SetKey: setKey, AdvFilter: advFilter, Update: updates,
-			Restart: func() { a.stop("restart requested through the API", true) },
-			LastProblem: func() string {
-				line, _ := a.problems.lastProblem()
-				return line
-			},
-		}, adapter, nlog)
-		a.addNode(n.name, adapter, l, srv)
-		servers = append(servers, srv)
-		go func() { served <- srv.Serve(l) }()
 	}
-	a.mu.Lock()
-	a.responders = responders
-	a.mu.Unlock()
 	if updr != nil {
 		updr.onChange = func() {
-			for _, s := range servers {
+			for _, s := range a.servers() {
 				s.PushStates()
 			}
 		}

@@ -205,9 +205,16 @@ func serviceStatusText() string {
 	case st != windows.SERVICE_RUNNING:
 		return "Service stopped"
 	}
-	m := serviceStatus()
+	return serviceStatusLine(serviceStatus())
+}
+
+// serviceStatusLine is the menu line for the running service, from its status; m is nil if there is none.
+func serviceStatusLine(m map[string]string) string {
 	if m == nil {
 		return "Service running"
+	}
+	if b := m["API port blocked"]; b != "" {
+		return "Service: API port blocked: " + b
 	}
 	if strings.HasPrefix(m["Scanner"], "failed") {
 		return "Service: Bluetooth error, scanning stopped"
