@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
@@ -256,4 +257,32 @@ func TestServiceStatusLine(t *testing.T) {
 			t.Errorf("%v: %q, want %q", c.m, got, c.want)
 		}
 	}
+}
+
+// The proxy starts only once the service reports running. A start error that exited before that would leave
+// the service manager without a crash to recover from: the service stayed stopped for a day (#134).
+func TestServiceRunsAfterRunning(t *testing.T) {
+	a, err := newApp(flag.NewFlagSet("btproxy", flag.ContinueOnError), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, status := make(chan svc.ChangeRequest), make(chan svc.Status, 4)
+	reported := make(chan int, 1)
+	done := make(chan struct{})
+	go func() {
+		(&service{a: a, run: func() { reported <- len(status) }}).Execute(nil, req, status)
+		close(done)
+	}()
+	select {
+	case n := <-reported:
+		if n == 0 {
+			t.Error("the proxy started before the service reported running")
+		} else if st := <-status; st.State != svc.Running {
+			t.Errorf("first status %v", st.State)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the proxy did not start")
+	}
+	serviceStop <- false
+	<-done
 }
