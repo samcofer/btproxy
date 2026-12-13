@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
 	"net"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"golang.org/x/sys/windows"
@@ -75,14 +78,23 @@ func TestWarnPorts(t *testing.T) {
 	}
 }
 
-// An API port that another program holds does not stop the proxy: it keeps trying, and serves once the port
-// is free. A Windows service used to exit and be restarted thousands of times (#134).
+// An API port that Windows refuses with WSAEACCES, as it does one in a reserved block, does not stop the proxy:
+// it keeps trying, and serves once the port is free. A Windows service used to exit and be restarted thousands
+// of times (#134). Reserving a block takes an administrator; a socket on 0.0.0.0 with SO_EXCLUSIVEADDRUSE
+// gets the same error for a bind to 127.0.0.1.
 func TestListenRetriesBlockedPort(t *testing.T) {
-	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	lc := net.ListenConfig{Control: func(_, _ string, c syscall.RawConn) error {
+		var err error
+		c.Control(func(fd uintptr) {
+			err = windows.SetsockoptInt(windows.Handle(fd), windows.SOL_SOCKET, soExclusiveAddrUse, 1)
+		})
+		return err
+	}}
+	busy, err := lc.Listen(context.Background(), "tcp4", "0.0.0.0:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	listen := busy.Addr().String()
+	listen := "127.0.0.1:" + strconv.Itoa(busy.Addr().(*net.TCPAddr).Port)
 	p := startProxy(t, nil, "-backend", "fake", "-mdns=false", "-name", "proxy", "-mac", "02:00:00:00:00:01",
 		"-listen", listen)
 	p.waitLog(t, "API port blocked")
@@ -96,11 +108,15 @@ func TestListenRetriesBlockedPort(t *testing.T) {
 	}
 }
 
-// Windows refuses a port in a reserved block, or one another program holds, until it is freed: those are tried
-// again. Any other error is a setting to fix, and stops the proxy.
+// soExclusiveAddrUse is SO_EXCLUSIVEADDRUSE, which x/sys/windows does not define: ^SO_REUSEADDR.
+const soExclusiveAddrUse = ^4
+
+// Windows refuses a port in a reserved block until the block is freed: that is tried again. A port in use may
+// be another btproxy, which the single instance check misses when it spells the address differently (:6053,
+// 0.0.0.0:6053), so it stops the proxy, as does any other error.
 func TestListenRetryable(t *testing.T) {
 	for errno, want := range map[windows.Errno]bool{
-		windows.WSAEACCES: true, windows.WSAEADDRINUSE: true, windows.WSAEADDRNOTAVAIL: false, windows.WSAEINVAL: false,
+		windows.WSAEACCES: true, windows.WSAEADDRINUSE: false, windows.WSAEADDRNOTAVAIL: false, windows.WSAEINVAL: false,
 	} {
 		if got := listenRetryable(bindErr(errno)); got != want {
 			t.Errorf("%v: %v, want %v", errno, got, want)

@@ -218,7 +218,7 @@ func (a *app) run() {
 					return line
 				},
 			}, adapter, nlog)
-			a.addNode(n.name, adapter, l, srv)
+			a.addNode(i, n.name, adapter, l, srv)
 			go func() { served <- srv.Serve(l) }()
 		}
 		switch l, err := net.Listen("tcp", n.listen); {
@@ -227,7 +227,11 @@ func (a *app) run() {
 		case listenRetryable(err):
 			go func() { serve(a.listenBlocked(n.name, n.listen, err)) }()
 		default:
-			fatal(log, "listen", "adapter", n.adapter, "err", err)
+			args := []any{"adapter", n.adapter, "err", err}
+			if hint := listenHint(err, n.listen); hint != "" {
+				args = append(args, "hint", hint)
+			}
+			fatal(log, "listen", args...)
 		}
 	}
 	if updr != nil {

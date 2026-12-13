@@ -1,5 +1,3 @@
-//go:build !windows
-
 package main
 
 import (
@@ -7,8 +5,9 @@ import (
 	"testing"
 )
 
-// Without a single instance check here, a port in use is most likely another btproxy on the same adapter:
-// the proxy stops, as it did before #134, rather than wait beside it.
+// A port in use is most likely another btproxy on the same adapter: the proxy stops, as it did before #134,
+// rather than wait beside it. Linux has no single instance check, and the Windows one goes by the address as
+// written, so :6053 and 0.0.0.0:6053 pass it.
 func TestListenBusyPortStops(t *testing.T) {
 	busy, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

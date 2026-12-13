@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yuzi-co/btproxy/internal/ble/fake"
 )
 
 // The settings page, and the status file built from it, name the API addresses that are not served yet.
@@ -65,5 +67,39 @@ func TestListenBlocked(t *testing.T) {
 	}
 	if b := a.blockedAddrs(); len(b) != 0 {
 		t.Errorf("still blocked: %v", b)
+	}
+}
+
+// A node whose port was blocked joins the list late, but in its place: the settings page reads the first
+// adapter's address from the first node, and copying another adapter's into -bt-mac would give two proxies
+// one identity.
+func TestNodesInPlannedOrder(t *testing.T) {
+	a, err := newTestApp(t, "-name", "proxy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listen := func() net.Listener {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { l.Close() })
+		return l
+	}
+	btMAC, _ := pageSetting(a.table, "bt-mac")
+	a.addNode(1, "second", &fake.Adapter{Addr: 2}, listen(), nil)
+	if p := a.field(btMAC).Placeholder; strings.Contains(p, "adapter") {
+		t.Errorf("first node not served yet: placeholder %q", p)
+	}
+	a.addNode(0, "first", &fake.Adapter{Addr: 1}, listen(), nil)
+	if p := a.field(btMAC).Placeholder; p != "adapter: 00:00:00:00:00:01" {
+		t.Errorf("placeholder %q", p)
+	}
+	var names []string
+	for _, n := range a.nodes {
+		names = append(names, n.name)
+	}
+	if !slices.Equal(names, []string{"first", "second"}) {
+		t.Errorf("nodes %v", names)
 	}
 }

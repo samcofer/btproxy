@@ -135,8 +135,6 @@ func warnPorts(log *logx.Logger, addrs string) {
 const listenRetries = true
 
 // listenRetryable tells whether a failure to bind the API port can clear by itself: the port is in a block
-// Windows reserved (WSAEACCES), or another program listens on it. Another btproxy on the same address cannot
-// be that program: oneInstance stops a second one before it gets here.
-func listenRetryable(err error) bool {
-	return errors.Is(err, windows.WSAEACCES) || errors.Is(err, windows.WSAEADDRINUSE)
-}
+// Windows reserved (WSAEACCES). Not a port in use: that may be another btproxy, which oneInstance misses when
+// the address is spelled differently (:6053, 0.0.0.0:6053).
+func listenRetryable(err error) bool { return errors.Is(err, windows.WSAEACCES) }

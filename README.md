@@ -560,10 +560,11 @@ role; `-adapter`, `-bond-dir`, `-agent`, `-stall-timeout`, `-bluetoothd-restart`
 - Without a console, logs go to `%LOCALAPPDATA%\btproxy\btproxy.log` (rotated at 1 MB to `btproxy.log.1`,
   crash traces included); start errors show a message box.
 - One instance per listen address; a second one says so and exits.
-- An API port that another program holds, or that Windows reserved, does not stop the proxy: it logs why, shows
-  "API port blocked" in the tray and on the settings page, and tries again (after 1, 2, 5 and 10 s, then every
-  30 s) until the port is free. Other bind errors stop it. On Linux every bind error stops it, a port in use
-  too: there that is most likely another btproxy on the same adapter.
+- An API port that Windows refuses (WSAEACCES, as for a port in a reserved block, below) does not stop the
+  proxy: it logs why, shows "API port blocked" in the tray and on the settings page, and tries again (after 1, 2,
+  5 and 10 s, then every 30 s) until the port is free. Other bind errors stop it, a port in use too: that is
+  most likely another btproxy on the same adapter, which the single instance check misses when the address is
+  written differently (`:6053`, `0.0.0.0:6053`). On Linux every bind error stops it.
 - Windows reserves blocks of TCP ports at boot for Hyper-V, WSL and Docker, inside the dynamic port range. Where
   that range starts low (1024 on some PCs, rather than 49152), a block can land on 6053, and the proxy cannot
   bind it until the block is freed. btproxy warns at start when the API or metrics port is in the dynamic range,

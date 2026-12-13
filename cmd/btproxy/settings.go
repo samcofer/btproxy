@@ -440,6 +440,7 @@ type app struct {
 }
 
 type appNode struct {
+	index   int // in the planned nodes
 	name    string
 	adapter ble.Adapter
 	addr    string // listen address
@@ -584,10 +585,24 @@ func (a *app) keyElsewhere() bool {
 	return a.cmdline["encryption-key-file"] || os.Getenv("BTPROXY_ENCRYPTION_KEY") != ""
 }
 
-func (a *app) addNode(name string, adapter ble.Adapter, l net.Listener, srv *api.Server) {
+// addNode adds the node with the planned index i once it serves, in its place among the others: one whose port
+// was blocked comes in late.
+func (a *app) addNode(i int, name string, adapter ble.Adapter, l net.Listener, srv *api.Server) {
 	a.mu.Lock()
-	a.nodes = append(a.nodes, appNode{name: name, adapter: adapter, addr: l.Addr().String(), srv: srv})
-	a.mu.Unlock()
+	defer a.mu.Unlock()
+	n := appNode{index: i, name: name, adapter: adapter, addr: l.Addr().String(), srv: srv}
+	at, _ := slices.BinarySearchFunc(a.nodes, i, func(n appNode, i int) int { return n.index - i })
+	a.nodes = slices.Insert(a.nodes, at, n)
+}
+
+// firstAdapter returns the adapter of the first planned node, nil until it serves.
+func (a *app) firstAdapter() ble.Adapter {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.nodes) == 0 || a.nodes[0].index != 0 {
+		return nil
+	}
+	return a.nodes[0].adapter
 }
 
 // envUI carries the settings page's address and token across a restart, so the open page finds it again.
@@ -834,19 +849,13 @@ func (a *app) field(s setting) ui.Field {
 	case s.readOnly != "":
 		f.Locked = s.readOnly + ", so it is changed in the settings file or on the command line only."
 	}
-	if s.name == "mac" {
-		a.mu.Lock()
-		if len(a.nodes) > 0 {
-			f.Placeholder = "detected: " + hostMAC(a.nodes[0].adapter)
+	if first := a.firstAdapter(); first != nil {
+		switch s.name {
+		case "mac":
+			f.Placeholder = "detected: " + hostMAC(first)
+		case "bt-mac":
+			f.Placeholder = "adapter: " + ble.FormatMAC(first.MAC())
 		}
-		a.mu.Unlock()
-	}
-	if s.name == "bt-mac" {
-		a.mu.Lock()
-		if len(a.nodes) > 0 {
-			f.Placeholder = "adapter: " + ble.FormatMAC(a.nodes[0].adapter.MAC())
-		}
-		a.mu.Unlock()
 	}
 	return f
 }
