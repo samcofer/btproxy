@@ -13,7 +13,10 @@ import (
 //
 // An adapter that cannot advertise leaves the proxy serving as before: the API then lists no services, and
 // the integration, which finds them by name, simply has nothing to call here.
-func startAdv(log *logx.Logger, adapter ble.Adapter, enabled bool) *bleadv.Transmitter {
+//
+// Off unless asked for: it lets an API client make the host transmit whatever it sends. Without an encryption
+// key any host that can reach the API is such a client, which the log says.
+func startAdv(log *logx.Logger, adapter ble.Adapter, enabled, encrypted bool) *bleadv.Transmitter {
 	if !enabled {
 		return nil
 	}
@@ -26,6 +29,9 @@ func startAdv(log *logx.Logger, adapter ble.Adapter, enabled bool) *bleadv.Trans
 		// Raw HCI sockets need CAP_NET_RAW, which a proxy running as an ordinary user does not have.
 		log.Warn("no radio for BLE advertisements, Home Assistant cannot send them through this proxy", "err", err)
 		return nil
+	}
+	if !encrypted {
+		log.Warn("BLE advertisements without an encryption key: any host that can reach the API can make this one transmit; see -encryption-key-file")
 	}
 	t := bleadv.New(bleadv.Config{Log: log}, radio)
 	go t.Run(nil) // until the process ends, which takes the advertisement with it

@@ -383,7 +383,7 @@ Home Assistant discovers it over mDNS. Otherwise add it by hand: Add integration
 | `-connections` | `3` | connection slots per adapter |
 | `-scan-mode` | `active` | `active` or `passive` |
 | `-adv-allow`, `-adv-deny`, `-adv-deny-random` | | see [Advertisement filter](#advertisement-filter) |
-| `-ble-adv` | `true` | send advertisements for Home Assistant's `ble_adv` integration, which lists `adv_svc_v1`, `adv_svc` and `setup_svc_v0` and calls them with a copied remote-control packet (kernel backend) |
+| `-ble-adv` | `false` | send advertisements for Home Assistant's `ble_adv` integration; see [BLE advertisements for ble_adv](#ble-advertisements-for-ble_adv) (kernel backend) |
 | `-scan-pause-on-connect` | `true` | stop scanning while connecting; see [Scan pause and connect retries](#scan-pause-and-connect-retries) (bluez, kernel and winrt backends) |
 | `-connect-retries` | `3` | retries of a connect that fails at once on the radio or loses the link right after; `0` disables (bluez, kernel and winrt backends) |
 | `-connect-retry-delay` | `1s` | wait before the first connect retry; doubles before each further one (bluez, kernel and winrt backends) |
@@ -740,6 +740,24 @@ trackers, but also phone presence (iBeacon apps, Private BLE Device).
 
 Only forwarding is filtered, not scan watchdogs or connections. Home Assistant connects through a proxy that
 heard the device, so do not filter out devices that should connect through this one, such as bonded ones.
+
+### BLE advertisements for ble_adv
+
+With `-ble-adv`, the proxy also does what ESPHome's `ble_adv_proxy` component does for the
+[ha-ble-adv](https://github.com/NicoIIT/ha-ble-adv) custom integration, which drives lamps and fans by sending
+the packets their remote control would. It lists the component's `setup_svc_v0`, `adv_svc` and `adv_svc_v1`
+services and its `ble_adv_proxy_name` sensor, puts the packets Home Assistant sends on air, and fires the
+`esphome.ble_adv.raw_adv` event for the advertisements it hears, which the integration decodes.
+
+- Kernel backend on Linux only, with `CAP_NET_RAW`. The proxy sends the LE advertising commands itself on a raw
+  HCI socket, legacy or extended as the controller's feature list says. The kernel does not know about this
+  advertising, so do not use it on an adapter that advertises for something else.
+- Off by default: it lets any API client make the host transmit what it sends. Without an encryption key that is
+  any host that can reach the API, and the proxy warns about it at start. Use it with a key.
+- `-adv-allow` and `-adv-deny` filter what Home Assistant's Bluetooth integration gets, not the events: the
+  ha-ble-adv integration has its own filters, which it sets through `setup_svc_v0`.
+- Up to 16 packets wait to go on air, and when more arrive the oldest waiting one is dropped. One burst lasts
+  at most 30 s.
 
 ## Encryption
 

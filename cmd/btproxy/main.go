@@ -207,7 +207,7 @@ func (a *app) run() {
 		if len(nodes) > 1 {
 			nlog = log.With("node", n.name)
 		}
-		adv := startAdv(nlog, adapter, a.boolean("ble-adv"))
+		adv := startAdv(nlog, adapter, a.boolean("ble-adv"), len(key) > 0)
 		srv := api.NewServer(api.Config{
 			Name: n.name, FriendlyName: n.friendly, MAC: m, BTMAC: bt, SuggestedArea: a.str("area"),
 			Version: esphomeVersion, ProjectVersion: version, MaxConnections: slots, ScanMode: mode,
