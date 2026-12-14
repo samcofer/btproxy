@@ -82,10 +82,15 @@ const (
 
 // Advertiser sends advertising commands to one controller over a raw HCI socket. It implements the radio the
 // ble_adv scheduler drives: parameters, payload, on and off, one call at a time.
+//
+// A socket that fails, as it does when the adapter is reset or unplugged, is closed, and the next command opens
+// a new one on the same controller index: the supervisor's USB reset brings the adapter back, and advertising
+// must come back with it.
 type Advertiser struct {
-	fd int
-	mu sync.Mutex
-	on bool // advertising as far as this socket has told the controller
+	index uint16
+	fd    int // -1 while closed
+	mu    sync.Mutex
+	on    bool // advertising as far as this socket has told the controller
 
 	ext bool // the extended commands, rather than the legacy ones
 	// switched records that the controller turned the first set of commands down and the other is being
@@ -93,25 +98,65 @@ type Advertiser struct {
 	switched bool
 }
 
-// OpenAdvertiser opens a raw HCI socket on the controller with the given index (hci0 is 0).
+// OpenAdvertiser opens a raw HCI socket on the controller with the given index (hci0 is 0). An error here, such
+// as a missing CAP_NET_RAW, is returned; later failures close the socket and the next command reopens it.
 func OpenAdvertiser(index uint16) (*Advertiser, error) {
+	a := &Advertiser{index: index, fd: -1}
+	if err := a.open(); err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
+// open opens the socket, reads which command set the controller takes, and stops whatever the set was
+// advertising, which a proxy that was killed mid-burst, or a socket that died, can have left on air. Called
+// with mu held, or before the Advertiser is shared.
+func (a *Advertiser) open() error {
 	fd, err := unix.Socket(unix.AF_BLUETOOTH, unix.SOCK_RAW|unix.SOCK_CLOEXEC, unix.BTPROTO_HCI)
 	if err != nil {
-		return nil, fmt.Errorf("HCI socket: %w", err)
+		return fmt.Errorf("HCI socket: %w", err)
 	}
-	if err := unix.Bind(fd, &unix.SockaddrHCI{Dev: index, Channel: unix.HCI_CHANNEL_RAW}); err != nil {
+	if err := unix.Bind(fd, &unix.SockaddrHCI{Dev: a.index, Channel: unix.HCI_CHANNEL_RAW}); err != nil {
 		unix.Close(fd)
-		return nil, fmt.Errorf("bind HCI socket: %w", err)
+		return fmt.Errorf("bind HCI socket: %w", err)
 	}
 	if err := unix.SetsockoptString(fd, unix.SOL_HCI, hciFilterOpt, string(advFilter())); err != nil {
 		unix.Close(fd)
-		return nil, fmt.Errorf("HCI filter: %w", err)
+		return fmt.Errorf("HCI filter: %w", err)
 	}
-	a := &Advertiser{fd: fd}
-	// A controller whose feature list cannot be read keeps the legacy commands, which is what every
-	// controller answers; the switch below covers the one that cannot be read but still wants the other set.
-	a.ext = a.supportsExtAdv()
-	return a, nil
+	a.fd = fd
+	if !a.switched {
+		// A controller whose feature list cannot be read keeps the legacy commands, which is what every
+		// controller answers; the switch in SetParams covers the one that cannot be read but still wants the
+		// other set. Once it has switched, the set that worked is kept.
+		a.ext = a.supportsExtAdv()
+	}
+	// Best effort, and its answer does not matter: a set that is not advertising, or does not exist yet, may be
+	// refused, and a socket that fails here fails again at the next command, which reports it.
+	a.on = true
+	if a.setEnabled(false) != nil {
+		a.on = false
+	}
+	return nil
+}
+
+// ready opens the socket if a failure closed it. Called with mu held.
+func (a *Advertiser) ready() error {
+	if a.fd >= 0 {
+		return nil
+	}
+	return a.open()
+}
+
+// broken closes the socket after err, unless err is the controller refusing a command, which leaves the socket
+// fine. Called with mu held.
+func (a *Advertiser) broken(err error) {
+	var se statusError
+	if err == nil || errors.As(err, &se) || a.fd < 0 {
+		return
+	}
+	unix.Close(a.fd)
+	a.fd, a.on = -1, false
 }
 
 // Advertising names the set of commands the advertiser uses, for the log line that says advertisements can be
@@ -150,26 +195,35 @@ func extAdvSupported(features []byte) bool {
 func (a *Advertiser) Close() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.fd < 0 {
+		return nil
+	}
 	if a.on {
 		_ = a.setEnabled(false)
 	}
-	return unix.Close(a.fd)
+	err := unix.Close(a.fd)
+	a.fd = -1
+	return err
 }
 
 // SetParams sets the advertising parameters, with interval as both the minimum and the maximum, so the
 // controller does not stretch the schedule on its own. A controller refuses new parameters while its set is
 // advertising, so the set is stopped around them and started again; the scheduler sets parameters before
 // every burst, when nothing of its own is on air.
-func (a *Advertiser) SetParams(interval uint16) error {
+func (a *Advertiser) SetParams(interval uint16) (err error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	defer func() { a.broken(err) }()
+	if err := a.ready(); err != nil {
+		return err
+	}
 	restart := a.on
 	if restart {
 		if err := a.setEnabled(false); err != nil {
 			return err
 		}
 	}
-	err := a.setParams(interval)
+	err = a.setParams(interval)
 	if err != nil && !a.switched {
 		// The controller does not take this set of commands, whatever its feature list said. The other one is
 		// tried once, and kept if it works.
@@ -200,16 +254,19 @@ func (a *Advertiser) setParams(interval uint16) error {
 // SetData sets the payload advertised from now on. A controller may refuse new data while advertising, so the
 // advertisement is stopped around the change; the scheduler always sets the payload before starting a burst, so
 // this only matters for a controller that kept the old one up.
-func (a *Advertiser) SetData(payload []byte) error {
+func (a *Advertiser) SetData(payload []byte) (err error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	defer func() { a.broken(err) }()
+	if err := a.ready(); err != nil {
+		return err
+	}
 	restart := a.on
 	if restart {
 		if err := a.setEnabled(false); err != nil {
 			return err
 		}
 	}
-	var err error
 	if a.ext {
 		err = a.command(opLESetExtAdvData, extAdvData(payload))
 	} else {
@@ -226,9 +283,16 @@ func (a *Advertiser) SetData(payload []byte) error {
 
 // SetEnabled starts or stops advertising. Setting it to what the controller already does is a no-op: some
 // controllers answer "command disallowed" to a redundant enable, which would drop a burst that is fine.
-func (a *Advertiser) SetEnabled(on bool) error {
+func (a *Advertiser) SetEnabled(on bool) (err error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	defer func() { a.broken(err) }()
+	if !on && a.fd < 0 {
+		return nil // a closed socket has nothing on air of its own: open stops the set when it reopens
+	}
+	if err := a.ready(); err != nil {
+		return err
+	}
 	return a.setEnabled(on)
 }
 
