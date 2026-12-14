@@ -174,12 +174,19 @@ func decCallArg(b []byte) (callArg, error) {
 }
 
 // num reads an argument as the number the service declares it to be, in the unit the component counts in
-// (milliseconds and seconds are converted by the caller).
+// (milliseconds and seconds are converted by the caller). NaN reads as zero, so that no conversion below meets
+// it.
 func num(args []callArg, i int) float64 {
-	if i < len(args) {
+	if i < len(args) && !math.IsNaN(float64(args[i].f)) {
 		return float64(args[i].f)
 	}
 	return 0
+}
+
+// count turns a repeat count as the services carry it, a float, into an int: at least one, and at most a
+// million, which the scheduler caps further, so that the conversion stays defined.
+func count(v float64) int {
+	return int(min(max(v, 1), 1e6))
 }
 
 // strs reads an argument as the strings the service declares it to be.
@@ -211,8 +218,11 @@ func text(args []callArg, i int) string {
 // are only meaningful in milliseconds, and Home Assistant fills the call from an interval configured as 10,
 // meaning 10 ms. Taken as seconds, that is a 10 s advertising interval with a burst minutes long, which puts
 // one packet on air where the component puts dozens, and a lamp that needs several to catch one stays dark.
-// A negative or absurd value is clamped by the scheduler, which is where the interval's own limits live.
-func millis(v float64) time.Duration { return time.Duration(v * float64(time.Millisecond)) }
+// A negative value reads as zero, and the scheduler clamps the rest, which is where the interval's own limits
+// live; the clamp here only keeps the conversion defined.
+func millis(v float64) time.Duration {
+	return time.Duration(min(max(v, 0), 1e9) * float64(time.Millisecond))
+}
 
 // executeService handles ExecuteServiceRequest: one call of a ble_adv service, by the key it was listed with.
 // An unknown key is ignored, as an unknown switch or button key is.
@@ -242,7 +252,9 @@ func (c *client) executeService(f Frame) bool {
 	case svcSetupV0:
 		cids := make([]uint16, 0, len(floats(args, 1)))
 		for _, v := range floats(args, 1) {
-			cids = append(cids, uint16(v))
+			if v >= 0 && v <= math.MaxUint16 { // NaN and the out of range are not a company id
+				cids = append(cids, uint16(v))
+			}
 		}
 		macs := strs(args, 2)
 		adv.Setup(millis(num(args, 0)), cids, macs)
@@ -253,7 +265,7 @@ func (c *client) executeService(f Frame) bool {
 		raw := text(args, 0)
 		c.advertise(adv, raw, millis(num(args, 1))/advRepeats, advRepeats, []string{raw}, 0)
 	case svcAdvV1:
-		c.advertise(adv, text(args, 0), millis(num(args, 1)), int(num(args, 2)),
+		c.advertise(adv, text(args, 0), millis(num(args, 1)), count(num(args, 2)),
 			strs(args, 3), millis(num(args, 4)))
 	}
 	return true
@@ -293,14 +305,21 @@ func (s *Server) fireAdvEvent(a ble.Advert) {
 	if adv == nil || !adv.Armed() || !adv.Allow(a) {
 		return
 	}
-	s.broadcast(msgHomeassistantActionRequest, encAdvEvent(a))
+	ev := encAdvEvent(a)
+	s.fanOut(func(c *client) {
+		if c.setUp() && c.servicesSubscribed {
+			c.send(msgHomeassistantActionRequest, ev)
+		}
+	})
 }
 
 // subscribeHAServices handles SubscribeHomeassistantServicesRequest, the client asking for the events the
-// proxy fires. ESPHome sends them to the clients that asked; the proxy sends them to every client, since the
-// events are rare and one lost over a subscription nothing tracked would be hard to tell from a proxy that
-// never heard the advertisement.
+// proxy fires. As ESPHome does, only the clients that asked get them: Home Assistant asks on every connection,
+// and a client that did not would only have to throw them away.
 func (c *client) subscribeHAServices(Frame) bool {
+	c.s.mu.Lock()
+	c.servicesSubscribed = true
+	c.s.mu.Unlock()
 	c.log.Debug("home assistant services subscribed")
 	return true
 }

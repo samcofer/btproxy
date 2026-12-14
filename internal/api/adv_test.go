@@ -266,6 +266,7 @@ func TestAdvServiceCallUnits(t *testing.T) {
 	local, remote := net.Pipe()
 	t.Cleanup(func() { local.Close(); remote.Close() })
 	c := newClient(s, local, logx.Discard())
+	c.hello = true // as after the HelloRequest: other messages before it close the connection
 
 	// A 31-byte advertisement, the longest a legacy one carries and the length the codecs send. It is built
 	// to that length rather than counted by hand, so the test cannot drift.
@@ -327,4 +328,74 @@ func stopped(r *advRadio) <-chan struct{} {
 		}
 	}()
 	return done
+}
+
+// The ble_adv events go only to clients that asked for them with SubscribeHomeassistantServicesRequest, as
+// ESPHome sends them.
+func TestAdvEventsOnlyToSubscribers(t *testing.T) {
+	adv := bleadv.New(bleadv.Config{}, &advRadio{wake: make(chan struct{}, 4)})
+	adv.Setup(0, nil, nil) // armed, as after the integration's first call
+	tc := startServer(t, testAdapter{}, withConfig(Config{Adv: adv}))
+	s := tc.s
+	waitFor(t, "hello", func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for c := range s.clients {
+			return c.setUp()
+		}
+		return false
+	})
+	s.fireAdvEvent(ble.Advert{Addr: 1, Data: mustPayload(t, "0201061aff01")}) // not subscribed: not sent
+	tc.send(msgSubscribeHAServicesRequest, nil)
+	waitFor(t, "subscription", func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for c := range s.clients {
+			return c.servicesSubscribed
+		}
+		return false
+	})
+	s.fireAdvEvent(ble.Advert{Addr: 2, Data: mustPayload(t, "0201061aff02")})
+	fs := tc.expect(msgHomeassistantActionRequest)
+	var raw string
+	for _, f := range fs {
+		if f.num == 2 {
+			kv, _ := fields(f.data)
+			if fieldText(kv, 1) == "raw" {
+				raw = fieldText(kv, 2)
+			}
+		}
+	}
+	if raw != "0201061AFF02" {
+		t.Fatalf("event raw %q, want the advertisement heard after the subscription", raw)
+	}
+}
+
+// Numbers no client should send, NaN and the huge, neither panic nor overflow: the burst stays within the
+// scheduler's cap.
+func TestAdvServiceCallClampsNumbers(t *testing.T) {
+	v1 := advServices[2]
+	radio := &advRadio{wake: make(chan struct{}, 4)}
+	adv := bleadv.New(bleadv.Config{Log: logx.Discard()}, radio)
+	s := NewServer(Config{Name: "test", Adv: adv}, testAdapter{}, logx.Discard())
+	local, remote := net.Pipe()
+	t.Cleanup(func() { local.Close(); remote.Close() })
+	c := newClient(s, local, logx.Discard())
+	c.hello = true
+	nan := float32(math.NaN())
+	for _, call := range [][]any{
+		{"0201061AFF01", nan, nan, "0201061AFF01", nan},
+		{"0201061AFF02", float32(3e38), float32(3e38), "0201061AFF02", float32(-3e38)},
+	} {
+		if !c.handle(Frame{Type: msgExecuteServiceRequest, Payload: serviceCall(v1.key(), call...)}) {
+			t.Fatal("the call was rejected")
+		}
+	}
+	if got := adv.Pending(); got != 2 {
+		t.Fatalf("%d bursts queued, want both calls", got)
+	}
+	setup := advServices[0]
+	if !c.handle(Frame{Type: msgExecuteServiceRequest, Payload: serviceCall(setup.key(), nan, "x", "y")}) {
+		t.Fatal("the setup call was rejected")
+	}
 }

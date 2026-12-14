@@ -44,12 +44,13 @@ type client struct {
 	recv *noiseCipher // decrypts what is read once the handshake is done
 
 	// Guarded by Server.mu.
-	hello            bool // a HelloRequest has been handled; run, which alone sets it, reads it without the lock
-	advSubscribed    bool
-	statesSubscribed bool
-	host             string // the address it connects from, without the port
-	seq              uint64 // the order it was accepted in
-	proved           bool   // it has set up: with encryption, proved the key; without, sent Hello
+	hello              bool // a HelloRequest has been handled; run, which alone sets it, reads it without the lock
+	advSubscribed      bool
+	statesSubscribed   bool
+	servicesSubscribed bool   // asked for the events the proxy fires, the ble_adv ones
+	host               string // the address it connects from, without the port
+	seq                uint64 // the order it was accepted in
+	proved             bool   // it has set up: with encryption, proved the key; without, sent Hello
 }
 
 // prove records that the client has set up, so that it keeps its slot when the slots are full.
