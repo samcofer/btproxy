@@ -1,3 +1,5 @@
+//go:build !nonoise
+
 package api
 
 // Live verification against a running proxy. Opt in with BTPROXY_LIVE=host:port and BTPROXY_LIVE_KEY=<path to
