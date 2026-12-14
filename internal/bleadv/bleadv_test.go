@@ -670,13 +670,31 @@ func TestAdvertiseDoesNotMergeIntoStoppingBurst(t *testing.T) {
 	}
 	go tr.step()
 	<-r.entered
-	r.release <- struct{}{} // on air
+	r.release <- struct{}{} // on air once start has recorded it, which the clock must not run ahead of
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		tr.mu.Lock()
+		on := tr.st == advertising
+		tr.mu.Unlock()
+		if on {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the burst never went on air")
+		}
+	}
 	c.advance(time.Second)
 	done := make(chan struct{})
 	go func() { defer close(done); tr.step() }() // the burst is over: SetEnabled(false)
 	<-r.entered
 	if err := tr.Advertise(Request{Payload: p, Duration: 100 * time.Millisecond}); err != nil {
 		t.Fatalf("Advertise: %v", err)
+	}
+	r.release <- struct{}{} // stopped
+	// The same step goes on to start the new request, which only a burst of its own would.
+	select {
+	case <-r.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the request made while stopping was not started")
 	}
 	r.release <- struct{}{}
 	<-done
