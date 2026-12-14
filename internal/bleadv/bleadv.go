@@ -12,6 +12,7 @@ package bleadv
 import (
 	"bytes"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/yuzi-co/btproxy/internal/ble"
@@ -44,6 +45,23 @@ const (
 	DefaultPreempt   = 120 * time.Millisecond
 	DefaultIgnoreFor = 20 * time.Second
 	DefaultTick      = 5 * time.Millisecond
+)
+
+// Limits on what a client can make the scheduler hold. Each is far above what the integration asks for: a lamp
+// command is one burst, its repeats last well under a second, and a setup lists a handful of payloads.
+const (
+	// MaxQueue is how many bursts may wait. When it is full the oldest waiting one is dropped: the newest
+	// command is the one the lamp should end up obeying.
+	MaxQueue = 16
+	// MaxBurst caps one burst, whatever duration and repeat count were asked for, so that one call cannot keep
+	// the radio advertising for hours.
+	MaxBurst = 30 * time.Second
+	// maxRepeat caps the repeat count before the multiplication, which keeps it from overflowing.
+	maxRepeat = 1000
+	// maxDupe is how many payloads the table of advertisements not to forward holds. When it is full the entry
+	// closest to its deadline makes room. Every advertisement heard is checked against the whole table, so it
+	// is kept small enough for that to stay cheap on a router.
+	maxDupe = 256
 )
 
 // ErrEmptyPayload is returned for an advertisement with no payload at all, which the controller cannot send.
@@ -96,13 +114,14 @@ type Config struct {
 	Now func() time.Time
 }
 
-// state is what the radio is doing. Advertising is either off or on: the commands are synchronous, so there is
-// no window between asking for a burst and it being up.
+// state is what the radio is doing. The radio commands run without the lock, so a burst being stopped has a state
+// of its own: a request arriving meanwhile must not merge into a burst that is about to be dropped.
 type state uint8
 
 const (
 	idle state = iota
 	advertising
+	stopping
 )
 
 // burst is one advertisement waiting its turn.
@@ -114,18 +133,26 @@ type burst struct {
 
 // Transmitter queues advertisements and puts them on air one at a time. It is safe for use from several
 // goroutines: the API may take requests while the scanner delivers advertisements.
+//
+// Two locks keep the scanner apart from the radio. mu guards the queue and is never held across a radio
+// command, which can take up to a quarter of a second each; fmu guards what Allow reads, so the advertisement
+// path never waits for either.
 type Transmitter struct {
 	cfg   Config
 	radio Radio
+	kick  chan struct{} // wakes Run when a burst is queued
 
 	mu    sync.Mutex
-	queue []burst
+	queue []burst // queue[0] is the burst on air, or the next one to go
 	st    state
 	since time.Time     // when the burst on air started
 	upto  time.Duration // and how long it lasts
-	dupe  dupe          // payloads not forwarded, see Allow
-	rules rules         // company ids and addresses never forwarded
-	armed bool          // a service has been called: Home Assistant is using the proxy
+
+	fmu   sync.Mutex
+	dupe  dupe  // payloads not forwarded, see Allow
+	rules rules // company ids and addresses never forwarded
+
+	armed atomic.Bool // a service has been called: Home Assistant is using the proxy
 }
 
 // New makes a transmitter that sends through radio. Call Run to have it send.
@@ -145,7 +172,7 @@ func New(cfg Config, radio Radio) *Transmitter {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	return &Transmitter{cfg: cfg, radio: radio}
+	return &Transmitter{cfg: cfg, radio: radio, kick: make(chan struct{}, 1)}
 }
 
 func (t *Transmitter) now() time.Time { return t.cfg.Now() }
@@ -163,78 +190,105 @@ func (nopLogger) Warn(string, ...any)  {}
 func (nopLogger) Debug(string, ...any) {}
 
 // Run sends the queued advertisements until stop is closed, then stops advertising, so that a proxy being shut
-// down does not leave a lamp's advertisement on air.
+// down does not leave a lamp's advertisement on air. It checks its deadlines every Tick while there is something
+// to send, and sleeps until a burst is queued otherwise.
 func (t *Transmitter) Run(stop <-chan struct{}) {
 	tick := time.NewTicker(t.cfg.Tick)
 	defer tick.Stop()
 	for {
-		select {
-		case <-stop:
-			t.shutdown()
-			return
-		case <-tick.C:
-			t.step()
+		if t.busy() {
+			select {
+			case <-stop:
+				t.shutdown()
+				return
+			case <-tick.C:
+			}
+		} else {
+			select {
+			case <-stop:
+				t.shutdown()
+				return
+			case <-t.kick:
+			}
 		}
+		t.step()
 	}
+}
+
+// busy tells whether a burst is on air or waiting.
+func (t *Transmitter) busy() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.st != idle || len(t.queue) > 0
 }
 
 // shutdown stops the burst on air. Called by Run as it returns.
 func (t *Transmitter) shutdown() {
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.st != advertising {
+	on := t.st == advertising
+	t.mu.Unlock()
+	if on {
+		t.stop()
+	}
+}
+
+// step advances the schedule: ends the burst whose time is up, then starts the next one. Called by Run, which
+// alone talks to the radio, so the commands below never overlap even though they run without the lock.
+func (t *Transmitter) step() {
+	t.mu.Lock()
+	over := t.st == advertising && t.now().Sub(t.since) >= t.upto
+	t.mu.Unlock()
+	if over {
+		t.stop()
+	}
+	t.mu.Lock()
+	if t.st != idle || len(t.queue) == 0 {
+		t.mu.Unlock()
 		return
 	}
+	b := t.queue[0] // stays at the head: only Run removes it, and a full queue drops behind it
+	t.mu.Unlock()
+	t.start(b)
+}
+
+// stop ends the burst on air and drops it from the queue.
+func (t *Transmitter) stop() {
+	t.mu.Lock()
+	t.st = stopping
+	t.mu.Unlock()
 	if err := t.radio.SetEnabled(false); err != nil {
 		t.log().Warn("advertising not stopped", "err", err)
 	}
+	t.mu.Lock()
 	t.st = idle
 	t.drop()
+	t.mu.Unlock()
 }
 
-// step advances the schedule: ends the burst whose time is up, then starts the next one. Called by Run.
-func (t *Transmitter) step() {
+// start puts b, the head of the queue, on air, or drops it if the radio will not take it: a payload the
+// controller refuses would otherwise be retried forever.
+func (t *Transmitter) start(b burst) {
+	err := t.radio.SetParams(advInterval(b.interval))
+	if err != nil {
+		t.log().Warn("advertising parameters not set", "err", err)
+	} else if err = t.radio.SetData(b.payload); err != nil {
+		t.log().Warn("advertising data not set", "len", len(b.payload), "err", err)
+	} else if err = t.radio.SetEnabled(true); err != nil {
+		t.log().Warn("advertising not started", "err", err)
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	now := t.now()
-	t.dupe.expire(now)
-	if t.st == advertising && now.Sub(t.since) >= t.upto {
-		if err := t.radio.SetEnabled(false); err != nil {
-			t.log().Warn("advertising not stopped", "err", err)
-		}
-		t.st = idle
-		t.drop()
-	}
-	if t.st == idle && len(t.queue) > 0 {
-		t.start(now)
-	}
-}
-
-// start puts the head of the queue on air, or drops it if the radio will not take it: a payload the controller
-// refuses would otherwise be retried forever. Called with mu held.
-func (t *Transmitter) start(now time.Time) {
-	b := t.queue[0]
-	if err := t.radio.SetParams(advInterval(b.interval)); err != nil {
-		t.log().Warn("advertising parameters not set", "err", err)
+	if err != nil {
 		t.drop()
 		return
 	}
-	if err := t.radio.SetData(b.payload); err != nil {
-		t.log().Warn("advertising data not set", "len", len(b.payload), "err", err)
-		t.drop()
-		return
-	}
-	if err := t.radio.SetEnabled(true); err != nil {
-		t.log().Warn("advertising not started", "err", err)
-		t.drop()
-		return
-	}
-	// A burst with more work behind it is cut short, so the next payload goes out within Preempt.
-	d := b.duration
+	// A burst with more work behind it is cut short, so the next payload goes out within Preempt. The head's
+	// duration is read again: a request for the same payload may have extended it meanwhile.
+	d := t.queue[0].duration
 	if len(t.queue) > 1 {
 		d = min(d, t.cfg.Preempt)
 	}
-	t.since, t.upto, t.st = now, d, advertising
+	t.since, t.upto, t.st = t.now(), d, advertising
 }
 
 // drop removes the head of the queue. Called with mu held.
@@ -260,39 +314,56 @@ func (t *Transmitter) Advertise(r Request) error {
 	}
 	payload = bytes.Clone(payload) // the frame that carried it is reused after the call
 
-	total := max(t.cfg.MinTx, r.Duration*time.Duration(max(1, r.Repeat)))
-	interval := min(max(r.Duration, MinInterval), MaxInterval)
-	ignoreFor := r.IgnoreFor
+	// The duration is clamped before it is multiplied, and the product capped, so that no call can overflow
+	// the arithmetic or hold the radio for long.
+	d := min(max(r.Duration, 0), MaxInterval)
+	total := min(max(t.cfg.MinTx, d*time.Duration(min(max(1, r.Repeat), maxRepeat))), MaxBurst)
+	interval := max(d, MinInterval)
+	ignoreFor := min(r.IgnoreFor, time.Hour)
 	if ignoreFor <= 0 {
 		ignoreFor = t.cfg.IgnoreFor
 	}
 
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.armed = true
 	now := t.now()
 	b := burst{payload: payload, duration: total, interval: interval}
-	same := len(t.queue) > 0 && bytes.Equal(t.queue[len(t.queue)-1].payload, payload)
+	n := len(t.queue) - 1
+	// A burst being stopped is about to leave the queue, so nothing merges into it.
+	same := n >= 0 && !(n == 0 && t.st == stopping) && bytes.Equal(t.queue[n].payload, payload)
 	switch {
-	case same && len(t.queue) == 1 && t.st == advertising:
+	case same && n == 0 && t.st == advertising:
 		// This payload is the one on air: keep it there, counting the time it has already served, rather
 		// than stopping and restarting it.
 		if keep := now.Sub(t.since) + total; keep > t.upto {
 			t.upto = keep
 		}
 	case same:
-		if n := len(t.queue) - 1; t.queue[n].duration < total {
+		if t.queue[n].duration < total {
 			t.queue[n].duration = total
 		}
 	default:
 		if t.st == advertising && t.upto > t.cfg.Preempt {
 			t.upto = t.cfg.Preempt
 		}
+		if len(t.queue) >= MaxQueue {
+			// The head is on air or being started by Run, so the oldest one waiting behind it goes.
+			t.log().Warn("advertisement dropped: too many waiting", "waiting", len(t.queue)-1)
+			t.queue = append(t.queue[:1], t.queue[2:]...)
+		}
 		t.queue = append(t.queue, b)
 	}
+	t.mu.Unlock()
+	select {
+	case t.kick <- struct{}{}:
+	default:
+	}
+
+	t.armed.Store(true)
+	t.fmu.Lock()
+	defer t.fmu.Unlock()
 	for _, ig := range r.Ignored {
-		if len(ig) > 0 {
-			t.dupe.add(ig, now.Add(ignoreFor))
+		if len(ig) > 0 && len(ig) <= MaxPayload { // a longer one would never match: Allow drops those
+			t.dupe.add(ig, now.Add(ignoreFor), now)
 		}
 	}
 	return nil
@@ -302,11 +373,11 @@ func (t *Transmitter) Advertise(r Request) error {
 // never forwarded, and the addresses never forwarded. It clears the payload table, as the component does: the
 // caller is starting over and knows what it has sent.
 func (t *Transmitter) Setup(ignoreFor time.Duration, cids []uint16, macs []string) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.armed = true
+	t.armed.Store(true)
+	t.fmu.Lock()
+	defer t.fmu.Unlock()
 	if ignoreFor > 0 {
-		t.rules.ignoreFor = ignoreFor
+		t.rules.ignoreFor = min(ignoreFor, time.Hour)
 	}
 	t.rules.cids = make(map[uint16]bool, len(cids))
 	for _, id := range cids {
@@ -322,11 +393,7 @@ func (t *Transmitter) Setup(ignoreFor time.Duration, cids []uint16, macs []strin
 
 // Armed reports whether a service has been called, that is whether Home Assistant is using the proxy. Before
 // that the proxy forwards nothing: a stream nobody asked for would only be load.
-func (t *Transmitter) Armed() bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.armed
-}
+func (t *Transmitter) Armed() bool { return t.armed.Load() }
 
 // Allow reports whether an advertisement heard should be forwarded to Home Assistant, and records it in the
 // payload table. Advertisements too short or too long to be one of the integration's are dropped, as are those
@@ -339,8 +406,8 @@ func (t *Transmitter) Allow(a ble.Advert) bool {
 	cid := uint16(a.Data[3])<<8 | uint16(a.Data[2]) // the company id every ble_adv payload carries
 	mac := ble.FormatMAC(a.Addr)
 
-	t.mu.Lock()
-	defer t.mu.Unlock()
+	t.fmu.Lock()
+	defer t.fmu.Unlock()
 	if t.rules.cids[cid] || t.rules.macs[mac] {
 		return false
 	}
@@ -351,9 +418,8 @@ func (t *Transmitter) Allow(a ble.Advert) bool {
 	if window <= 0 {
 		window = t.cfg.IgnoreFor
 	}
-	t.dupe.expire(now)
-	covered := t.dupe.has(a.Data)
-	t.dupe.add(a.Data, now.Add(window)) // an entry already covering it takes the later deadline
+	covered := t.dupe.has(a.Data, now)
+	t.dupe.add(a.Data, now.Add(window), now) // an entry already covering it takes the later deadline
 	return !covered
 }
 

@@ -558,3 +558,154 @@ func TestArmed(t *testing.T) {
 		t.Fatal("a setup call did not arm the proxy")
 	}
 }
+
+// A full queue drops the oldest burst waiting behind the one on air, never the one on air, and keeps the newest.
+func TestAdvertiseQueueStaysBounded(t *testing.T) {
+	f := newFixture(t, nil)
+	first := payload(t, "3412000000")
+	if err := f.t.Advertise(Request{Payload: first, Duration: time.Second}); err != nil {
+		t.Fatalf("Advertise: %v", err)
+	}
+	f.t.step() // first is on air
+	for i := range MaxQueue + 5 {
+		if err := f.t.Advertise(Request{Payload: []byte{0x34, 0x12, byte(i), 1, 1}, Duration: time.Second}); err != nil {
+			t.Fatalf("Advertise: %v", err)
+		}
+	}
+	if got := f.t.Pending(); got != MaxQueue {
+		t.Fatalf("%d bursts held, want %d", got, MaxQueue)
+	}
+	f.t.mu.Lock()
+	head, second, last := f.t.queue[0].payload, f.t.queue[1].payload, f.t.queue[MaxQueue-1].payload
+	f.t.mu.Unlock()
+	if !bytes.Equal(head, first) {
+		t.Fatalf("the burst on air was dropped: head %x", head)
+	}
+	if second[2] != 6 || last[2] != MaxQueue+4 {
+		t.Fatalf("waiting %x .. %x, want the oldest dropped and the newest kept", second, last)
+	}
+}
+
+// Whatever duration and repeat count a call asks for, the burst is capped, and a huge or negative figure
+// neither overflows nor wraps around.
+func TestAdvertiseCapsBurst(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		duration time.Duration
+		repeat   int
+		want     time.Duration
+	}{
+		{"huge repeat", 10 * time.Millisecond, 1 << 40, 10 * time.Second},
+		{"huge duration", 1 << 62, 1 << 40, MaxBurst},
+		{"negative duration", -time.Hour, 5, DefaultMinTx},
+		{"negative repeat", 200 * time.Millisecond, -7, 200 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, nil)
+			if err := f.t.Advertise(Request{Payload: payload(t, "3412010203"), Duration: tc.duration, Repeat: tc.repeat}); err != nil {
+				t.Fatalf("Advertise: %v", err)
+			}
+			f.t.mu.Lock()
+			got := f.t.queue[0].duration
+			f.t.mu.Unlock()
+			if got != tc.want {
+				t.Fatalf("burst of %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// blockingRadio holds SetEnabled until released, standing in for a controller slow to answer.
+type blockingRadio struct {
+	radio
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (r *blockingRadio) SetEnabled(on bool) error {
+	r.entered <- struct{}{}
+	<-r.release
+	return r.radio.SetEnabled(on)
+}
+
+// While a radio command is outstanding, the advertisement path and new requests go on: neither waits for the
+// controller.
+func TestRadioCommandsDoNotBlockScanner(t *testing.T) {
+	r := &blockingRadio{entered: make(chan struct{}, 1), release: make(chan struct{})}
+	tr := New(Config{}, r)
+	if err := tr.Advertise(Request{Payload: payload(t, "3412010203"), Duration: time.Second}); err != nil {
+		t.Fatalf("Advertise: %v", err)
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); tr.step() }() // blocks in SetEnabled(true)
+	<-r.entered
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		tr.Allow(ble.Advert{Data: payload(t, "3412aabbcc")})
+		_ = tr.Advertise(Request{Payload: payload(t, "3412ddeeff"), Duration: time.Second})
+		tr.Pending()
+	}()
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Allow or Advertise waited for the radio")
+	}
+	close(r.release)
+	<-done
+	if got := tr.Pending(); got != 2 {
+		t.Fatalf("%d bursts held, want the one on air and the one queued meanwhile", got)
+	}
+}
+
+// A request for the payload of a burst being stopped queues a burst of its own rather than merging into the
+// one on its way out.
+func TestAdvertiseDoesNotMergeIntoStoppingBurst(t *testing.T) {
+	r := &blockingRadio{entered: make(chan struct{}, 1), release: make(chan struct{})}
+	c := newClock()
+	tr := New(Config{Now: c.Now}, r)
+	p := payload(t, "3412010203")
+	if err := tr.Advertise(Request{Payload: p, Duration: 100 * time.Millisecond}); err != nil {
+		t.Fatalf("Advertise: %v", err)
+	}
+	go tr.step()
+	<-r.entered
+	r.release <- struct{}{} // on air
+	c.advance(time.Second)
+	done := make(chan struct{})
+	go func() { defer close(done); tr.step() }() // the burst is over: SetEnabled(false)
+	<-r.entered
+	if err := tr.Advertise(Request{Payload: p, Duration: 100 * time.Millisecond}); err != nil {
+		t.Fatalf("Advertise: %v", err)
+	}
+	r.release <- struct{}{}
+	<-done
+	if got := tr.Pending(); got != 1 {
+		t.Fatalf("%d bursts held after the stop, want the new request kept", got)
+	}
+}
+
+// With nothing to send, Run waits for a request instead of ticking, and still sends one as soon as it comes.
+func TestRunSleepsWhenIdle(t *testing.T) {
+	f := newFixture(t, func(c *Config) { c.Tick = time.Millisecond })
+	if f.t.busy() {
+		t.Fatal("a new transmitter reports itself busy")
+	}
+	sent := make(chan struct{})
+	var once sync.Once
+	f.radio.notify = func() { once.Do(func() { close(sent) }) }
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() { defer close(done); f.t.Run(stop) }()
+	time.Sleep(20 * time.Millisecond) // Run is waiting on its kick
+	if err := f.t.Advertise(Request{Payload: payload(t, "34120102"), Duration: 100 * time.Millisecond}); err != nil {
+		t.Fatalf("Advertise: %v", err)
+	}
+	select {
+	case <-sent:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run never woke for the request")
+	}
+	close(stop)
+	<-done
+}

@@ -15,13 +15,13 @@ type dupe struct {
 
 type dupeEntry struct {
 	payload  []byte
-	deadline time.Time // when the entry stops covering payloads; the zero time means never
+	deadline time.Time // when the entry stops covering payloads
 }
 
-// has reports whether payload is covered by an entry. Callers expire the table first.
-func (d *dupe) has(payload []byte) bool {
+// has reports whether payload is covered by an entry whose window has not passed at now.
+func (d *dupe) has(payload []byte, now time.Time) bool {
 	for i := range d.entries {
-		if covered(d.entries[i].payload, payload) {
+		if live(d.entries[i], now) && covered(d.entries[i].payload, payload) {
 			return true
 		}
 	}
@@ -29,25 +29,39 @@ func (d *dupe) has(payload []byte) bool {
 }
 
 // add records payload until deadline. An entry that already covers it takes the later deadline instead of a
-// second entry: the same advertisement heard again restarts its window rather than shadowing itself.
-func (d *dupe) add(payload []byte, deadline time.Time) {
+// second entry: the same advertisement heard again restarts its window rather than shadowing itself. A full
+// table first drops the entries whose window has passed at now, then the one closest to its deadline.
+func (d *dupe) add(payload []byte, deadline, now time.Time) {
 	for i := range d.entries {
 		if covered(d.entries[i].payload, payload) {
-			if deadline.After(d.entries[i].deadline) {
+			if !live(d.entries[i], now) || deadline.After(d.entries[i].deadline) {
 				d.entries[i].deadline = deadline
 			}
 			return
 		}
 	}
+	if len(d.entries) >= maxDupe {
+		d.expire(now)
+	}
+	if len(d.entries) >= maxDupe {
+		first := 0
+		for i := range d.entries {
+			if d.entries[i].deadline.Before(d.entries[first].deadline) {
+				first = i
+			}
+		}
+		d.entries[first] = d.entries[len(d.entries)-1]
+		d.entries[len(d.entries)-1] = dupeEntry{}
+		d.entries = d.entries[:len(d.entries)-1]
+	}
 	d.entries = append(d.entries, dupeEntry{payload: bytes.Clone(payload), deadline: deadline})
 }
 
-// expire drops the entries whose window has passed, keeping an entry with no deadline, which was added as
-// covered for good.
+// expire drops the entries whose window has passed.
 func (d *dupe) expire(now time.Time) {
 	kept := d.entries[:0]
 	for _, e := range d.entries {
-		if e.deadline.IsZero() || now.Before(e.deadline) {
+		if live(e, now) {
 			kept = append(kept, e)
 		}
 	}
@@ -56,6 +70,9 @@ func (d *dupe) expire(now time.Time) {
 	}
 	d.entries = kept
 }
+
+// live tells whether e still covers payloads at now.
+func live(e dupeEntry, now time.Time) bool { return now.Before(e.deadline) }
 
 // len reports how many entries the table holds, for the status file and the tests.
 func (d *dupe) len() int { return len(d.entries) }
