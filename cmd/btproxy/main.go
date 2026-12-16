@@ -213,7 +213,8 @@ func (a *app) run() {
 			Version: esphomeVersion, ProjectVersion: version, MaxConnections: slots, ScanMode: mode,
 			Logs: a.logs, Backend: backend, Adapter: n.adapter,
 			EncryptionKey: key, SetKey: setKey, AdvFilter: advFilter, Adv: adv, Update: updates,
-			Restart: func() { a.stop("restart requested through the API", true) },
+			Restart:      func() { a.stop("restart requested through the API", true) },
+			HideControls: !a.boolean("ha-controls"),
 			LastProblem: func() string {
 				line, _ := a.problems.lastProblem()
 				return line

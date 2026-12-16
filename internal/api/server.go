@@ -36,6 +36,9 @@ type Config struct {
 	Update      UpdateSource   // the latest release, for the update entity; nil leaves the entity out
 	Restart     func()         // restarts the proxy, for the restart button; nil leaves the button out
 	LastProblem func() string  // the latest warning or error; nil leaves the sensor out
+	// HideControls leaves out the Scanning switch and the restart buttons, for a host that runs the proxy and
+	// offers its own controls; commands for them are then ignored.
+	HideControls bool
 	// Adv sends the advertisements Home Assistant's ha-ble-adv integration asks for, see adv.go. Nil leaves
 	// its services, its event and its sensor out: a proxy without a radio that can advertise serves the
 	// Bluetooth integration alone.

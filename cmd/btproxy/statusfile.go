@@ -18,6 +18,7 @@ const statusInterval = 5 * time.Second
 // statusFile is the file's content: the figures as numbers for scripts, and the settings page's lines in order.
 type statusFile struct {
 	Updated     int64      `json:"updated"` // Unix seconds
+	Version     string     `json:"version,omitempty"`
 	Clients     int        `json:"clients"`
 	Connections int        `json:"connections"`
 	AdvertRate  float64    `json:"advert_rate"`
@@ -41,6 +42,9 @@ func (f statusFile) json() []byte {
 	}
 	return jsonx.Fields("", func(field func(key, raw string)) {
 		field("updated", strconv.FormatInt(f.Updated, 10))
+		if f.Version != "" {
+			field("version", jsonx.Quote(f.Version))
+		}
 		field("clients", strconv.Itoa(f.Clients))
 		field("connections", strconv.Itoa(f.Connections))
 		field("advert_rate", strconv.FormatFloat(f.AdvertRate, 'f', -1, 64))
@@ -75,7 +79,7 @@ func (a *app) writeStatusFiles(path string) {
 // saveStatus replaces the status file, unless removeStatus has run.
 func (a *app) saveStatus() error {
 	st, _ := a.status()
-	f := statusFile{Updated: time.Now().Unix(), Clients: st.Clients, Connections: st.Connections,
+	f := statusFile{Updated: time.Now().Unix(), Version: version, Clients: st.Clients, Connections: st.Connections,
 		AdvertRate: float64(st.AdvertRate), ScanFailed: st.ScanFailed}
 	for _, kv := range (settingsPage{a}).Status() {
 		f.Status = append(f.Status, statusKV{kv.Key, kv.Value})

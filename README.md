@@ -398,6 +398,7 @@ Home Assistant discovers it over mDNS. Otherwise add it by hand: Add integration
 | `-config` | Windows: `%LOCALAPPDATA%\btproxy\config.json` | settings file |
 | `-ui` | Windows: 127.0.0.1, free port | settings page address; needs a password, see [Settings page](#settings-page) |
 | `-ui-password`, `-ui-password-file` | | settings page password; also `$BTPROXY_UI_PASSWORD` |
+| `-ha-controls` | `true` | offer the Scanning switch and the restart buttons in Home Assistant; `false` when the host that runs btproxy controls it |
 | `-status-file` | | status as JSON, for scripts and the LuCI page; see [Status file](#status-file) |
 | `-debug` | `false` | debug logging |
 | `-tray` | on when there is no console | Windows tray icon |
@@ -734,7 +735,10 @@ current random address unless the controller resolves it.
 
 `-adv-allow` and `-adv-deny` take comma-separated entries: an address (`AA:BB:CC:DD:EE:FF`), an OUI
 (`58:2B:DB`) or prefix (`58:2B:*`), a service UUID in UUID lists or service data (`uuid:fe95`, 32-bit or
-36-character), or a manufacturer company id (`mfr:0x004c`, `mfr:76`). Deny wins; an empty allow list allows all.
+36-character), a manufacturer company id (`mfr:0x004c`, `mfr:76`), or a beacon: an iBeacon UUID, alone or with
+major and minor (`ibeacon:e2c56db5-dffb-48d2-b060-d0f5a71096e0`, `ibeacon:<uuid>:1:2`), an Eddystone-UID
+namespace or namespace and instance (`eddystone:` and 20 or 32 hex digits) or an AltBeacon id (`altbeacon:` and
+40 hex digits). Deny wins; an empty allow list allows all.
 `-adv-deny-random` drops private random addresses (random static and controller-resolved stay): most phones and
 trackers, but also phone presence (iBeacon apps, Private BLE Device).
 
