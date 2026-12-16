@@ -119,3 +119,43 @@ func BenchmarkAdvFilter(b *testing.B) {
 		}
 	}
 }
+
+func TestBeaconAdvFilter(t *testing.T) {
+	// iBeacon deny rule matches adIBeacon regardless of random MAC.
+	// adIBeacon UUID is e2c56db5-dffb-48d2-b060-d0f5a71096e0, major 1, minor 2.
+	f, err := ParseAdvFilter("", "ibeacon:e2c56db5-dffb-48d2-b060-d0f5a71096e0:1:2", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Allow(Advert{Addr: 0x112233445566, AddrType: AddrRandom, Data: adIBeacon}) {
+		t.Fatal("expected matching iBeacon to be denied")
+	}
+	fOther, err := ParseAdvFilter("", "ibeacon:e2c56db5-dffb-48d2-b060-d0f5a71096e0:1:99", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fOther.Allow(Advert{Addr: 0x112233445566, AddrType: AddrRandom, Data: adIBeacon}) {
+		t.Fatal("expected non-matching iBeacon minor to be allowed")
+	}
+
+	// Eddystone-UID (0xFEAA, frame 0x00, tx -20, 10-byte ns + 6-byte instance)
+	eddy := []byte{21, 0x16, 0xaa, 0xfe, 0x00, 0xec, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0xa, 0xb, 0xc, 0xd, 0xe, 0xf}
+	fEddy, err := ParseAdvFilter("", "eddystone:0102030405060708090a0a0b0c0d0e0f", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fEddy.Allow(Advert{Addr: 0x112233445566, AddrType: AddrRandom, Data: eddy}) {
+		t.Fatal("expected matching Eddystone-UID to be denied")
+	}
+
+	// AltBeacon (mfr 0xFFFF, code 0xBE 0xAC, 20-byte ID)
+	alt := append([]byte{27, 0xff, 0xff, 0xff, 0xbe, 0xac}, make([]byte, 22)...)
+	alt[6] = 0x42
+	fAlt, err := ParseAdvFilter("", "altbeacon:4200000000000000000000000000000000000000", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fAlt.Allow(Advert{Addr: 0x112233445566, AddrType: AddrRandom, Data: alt}) {
+		t.Fatal("expected matching AltBeacon to be denied")
+	}
+}

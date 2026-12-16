@@ -351,6 +351,32 @@ func TestBadEntityCommandClosesTheClient(t *testing.T) {
 	}
 }
 
+// A host that runs the proxy and has its own controls hides these, and a command from an entity Home Assistant
+// still remembers must not act.
+func TestHideControls(t *testing.T) {
+	cfg := Config{Restart: func() { t.Error("restarted") }, HideControls: true}
+	listed := startServer(t, &stackAdapter{available: true}, withConfig(cfg)).listAll()
+	for _, id := range []string{"scanning", "restart_proxy", "restart_bluetooth"} {
+		if _, ok := listed[id]; ok {
+			t.Errorf("%s listed", id)
+		}
+	}
+	if _, ok := listed["bluetooth_stack"]; !ok {
+		t.Error("the sensors must stay")
+	}
+
+	a := &scanCounter{}
+	tc := startServer(t, a, withConfig(cfg))
+	tc.subscribeAdverts()
+	tc.expectState(ble.ScanRunning, ble.ScanActive, ble.ScanActive)
+	tc.setSwitch("scanning", false)
+	tc.pressButton("restart_proxy")
+	time.Sleep(100 * time.Millisecond)
+	if running, starts := a.counts(); running != 1 || starts != 1 {
+		t.Errorf("running %d, starts %d, want 1 and 1", running, starts)
+	}
+}
+
 func TestRestartButtonListing(t *testing.T) {
 	if _, ok := startServer(t, testAdapter{}).listAll()["restart_proxy"]; ok {
 		t.Error("listed with nothing to restart")
