@@ -1,7 +1,9 @@
 package ble
 
 import (
+	"bytes"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"math/bits"
 	"strconv"
@@ -18,12 +20,30 @@ type AdvFilter struct {
 	denyRandom  bool
 }
 
+type ibeaconRule struct {
+	uuid          [16]byte
+	major, minor  uint16
+	hasMajorMinor bool
+}
+
+type eddystoneRule struct {
+	id [16]byte
+	n  int // 10 (namespace) or 16 (namespace + instance)
+}
+
+type altbeaconRule struct {
+	id [20]byte
+}
+
 // matcher holds the entries of one list.
 type matcher struct {
-	addrs []addrPrefix
-	short []uint32 // 16- and 32-bit UUIDs, and 128-bit ones on the Bluetooth base UUID
-	long  []UUID
-	mfr   []uint16
+	addrs      []addrPrefix
+	short      []uint32 // 16- and 32-bit UUIDs, and 128-bit ones on the Bluetooth base UUID
+	long       []UUID
+	mfr        []uint16
+	ibeacons   []ibeaconRule
+	eddystones []eddystoneRule
+	altbeacons []altbeaconRule
 }
 
 // addrPrefix matches the addresses a with a&mask == v.
@@ -81,7 +101,8 @@ func (m *matcher) empty() bool {
 
 // wantsData tells whether matching needs the advertisement's data.
 func (m *matcher) wantsData() bool {
-	return len(m.short) != 0 || len(m.long) != 0 || len(m.mfr) != 0
+	return len(m.short) != 0 || len(m.long) != 0 || len(m.mfr) != 0 ||
+		len(m.ibeacons) != 0 || len(m.eddystones) != 0 || len(m.altbeacons) != 0
 }
 
 func (m *matcher) match(ad Advert) bool {
@@ -117,6 +138,13 @@ func (m *matcher) match(ad Advert) bool {
 			if len(v) >= 2 && m.hasShort(uint32(binary.LittleEndian.Uint16(v))) {
 				return true
 			}
+			if len(v) >= 20 && binary.LittleEndian.Uint16(v[:2]) == 0xfeaa && v[2] == 0x00 {
+				for _, er := range m.eddystones {
+					if bytes.Equal(v[4:4+er.n], er.id[:er.n]) {
+						return true
+					}
+				}
+			}
 		case 0x20: // service data, 32-bit UUID
 			if len(v) >= 4 && m.hasShort(binary.LittleEndian.Uint32(v)) {
 				return true
@@ -131,6 +159,22 @@ func (m *matcher) match(ad Advert) bool {
 				for _, c := range m.mfr {
 					if c == id {
 						return true
+					}
+				}
+				if id == 0x004c && len(v) >= 25 && v[2] == 0x02 && v[3] == 0x15 {
+					maj := binary.BigEndian.Uint16(v[20:22])
+					min := binary.BigEndian.Uint16(v[22:24])
+					for _, ib := range m.ibeacons {
+						if bytes.Equal(v[4:20], ib.uuid[:]) && (!ib.hasMajorMinor || (ib.major == maj && ib.minor == min)) {
+							return true
+						}
+					}
+				}
+				if len(v) >= 26 && v[2] == 0xbe && v[3] == 0xac {
+					for _, ab := range m.altbeacons {
+						if bytes.Equal(v[4:24], ab.id[:]) {
+							return true
+						}
 					}
 				}
 			}
@@ -176,6 +220,53 @@ func (m *matcher) parse(list string) error {
 }
 
 func (m *matcher) add(e string) error {
+	if s, ok := strings.CutPrefix(e, "ibeacon:"); ok {
+		parts := strings.Split(s, ":")
+		if len(parts) != 1 && len(parts) != 3 {
+			return fmt.Errorf("bad ibeacon entry")
+		}
+		u, err := ParseUUID(parts[0])
+		if err != nil {
+			return err
+		}
+		var r ibeaconRule
+		binary.BigEndian.PutUint64(r.uuid[:8], u.Hi)
+		binary.BigEndian.PutUint64(r.uuid[8:], u.Lo)
+		if len(parts) == 3 {
+			maj, err := strconv.ParseUint(parts[1], 10, 16)
+			if err != nil {
+				return fmt.Errorf("bad ibeacon major")
+			}
+			min, err := strconv.ParseUint(parts[2], 10, 16)
+			if err != nil {
+				return fmt.Errorf("bad ibeacon minor")
+			}
+			r.major, r.minor, r.hasMajorMinor = uint16(maj), uint16(min), true
+		}
+		m.ibeacons = append(m.ibeacons, r)
+		return nil
+	}
+	if s, ok := strings.CutPrefix(e, "eddystone:"); ok {
+		b, err := hex.DecodeString(s)
+		if err != nil || (len(b) != 10 && len(b) != 16) {
+			return fmt.Errorf("bad eddystone id (want 20 or 32 hex chars)")
+		}
+		var r eddystoneRule
+		copy(r.id[:], b)
+		r.n = len(b)
+		m.eddystones = append(m.eddystones, r)
+		return nil
+	}
+	if s, ok := strings.CutPrefix(e, "altbeacon:"); ok {
+		b, err := hex.DecodeString(s)
+		if err != nil || len(b) != 20 {
+			return fmt.Errorf("bad altbeacon id (want 40 hex chars)")
+		}
+		var r altbeaconRule
+		copy(r.id[:], b)
+		m.altbeacons = append(m.altbeacons, r)
+		return nil
+	}
 	if s, ok := strings.CutPrefix(e, "mfr:"); ok {
 		id, err := strconv.ParseUint(s, 0, 16)
 		if err != nil {
@@ -251,6 +342,20 @@ func (m *matcher) String() string {
 	}
 	for _, c := range m.mfr {
 		s = append(s, fmt.Sprintf("mfr:0x%04x", c))
+	}
+	for _, ib := range m.ibeacons {
+		u := UUID{Hi: binary.BigEndian.Uint64(ib.uuid[:8]), Lo: binary.BigEndian.Uint64(ib.uuid[8:])}
+		if ib.hasMajorMinor {
+			s = append(s, fmt.Sprintf("ibeacon:%s:%d:%d", u.String(), ib.major, ib.minor))
+		} else {
+			s = append(s, "ibeacon:"+u.String())
+		}
+	}
+	for _, er := range m.eddystones {
+		s = append(s, "eddystone:"+hex.EncodeToString(er.id[:er.n]))
+	}
+	for _, ab := range m.altbeacons {
+		s = append(s, "altbeacon:"+hex.EncodeToString(ab.id[:]))
 	}
 	if len(s) == 0 {
 		return "-"
