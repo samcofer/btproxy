@@ -38,6 +38,9 @@ type Config struct {
 	// HideControls leaves out the Scanning switch and the restart buttons, for a host that runs the proxy and
 	// offers its own controls; commands for them are then ignored.
 	HideControls bool
+	// ConnParams are set on each connection the proxy makes to the devices listed, and held where the backend
+	// can (see holdConnParams); nil leaves the connections as the devices ask.
+	ConnParams *ble.ConnParamsOverride
 }
 
 // A client that opens a connection and stalls is dropped, and quickly while it has proved nothing, so that
@@ -520,6 +523,7 @@ func (s *Server) connect(c *client, addr uint64, addrType uint32) {
 	log.Info("connected", "mtu", conn.MTU())
 	s.broadcast(msgBTDeviceConnectionResponse, encConnection(addr, true, conn.MTU(), 0))
 	s.pushStates()
+	s.holdConnParams(addr, log)
 }
 
 // connAttempt is one attempt to hold a connection slot: the slot taken for addr, from the connect that takes
