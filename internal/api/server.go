@@ -536,9 +536,11 @@ func (s *Server) connect(c *client, addr uint64, addrType uint32) {
 		return
 	}
 	log.Info("connected", "mtu", conn.MTU())
+	// The hold goes first: a client that asks for its own parameters as soon as it hears of the connection then
+	// finds the hold and ends it, instead of the hold setting the proxy's again over the client's.
+	s.holdConnParams(addr, log)
 	s.broadcast(msgBTDeviceConnectionResponse, encConnection(addr, true, conn.MTU(), 0))
 	s.pushStates()
-	s.holdConnParams(addr, log)
 }
 
 // connAttempt is one attempt to hold a connection slot: the slot taken for addr, from the connect that takes

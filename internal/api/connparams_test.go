@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -113,11 +114,15 @@ func TestConnParamsUnsupported(t *testing.T) {
 type holdAdapter struct {
 	*paramsAdapter
 	held []ble.ConnParams // guarded by paramsAdapter.mu
+	slow func()           // if set, called before the hold is recorded
 }
 
 func (a *holdAdapter) HoldConnParams(addr uint64, p ble.ConnParams) error {
 	if addr != testAddr {
 		return errors.New("wrong address")
+	}
+	if a.slow != nil {
+		a.slow()
 	}
 	a.mu.Lock()
 	a.held = append(a.held, p)
@@ -170,5 +175,25 @@ func TestHoldConnParamsOnConnect(t *testing.T) {
 		if c.ConnParams == nil && !strings.Contains(tc.s.configDump(), "Connection parameters: as the devices ask") {
 			t.Errorf("configuration dump:\n%s", tc.s.configDump())
 		}
+	}
+}
+
+// The hold is in place before the clients hear of the connection, so that a client asking for its own parameters
+// at once finds the hold and ends it, rather than having them set over by it.
+func TestHoldConnParamsBeforeConnectedResponse(t *testing.T) {
+	cfg := Config{ConnParams: &ble.ConnParamsOverride{ConnParams: held75}}
+	var connected, early atomic.Bool
+	h := &holdAdapter{paramsAdapter: newParamsAdapter(nil), slow: func() {
+		time.Sleep(50 * time.Millisecond) // time enough for the client to take a response sent already
+		early.Store(connected.Load())
+	}}
+	tc := startServer(t, h, withConfig(cfg))
+	r := tc.connect()
+	connected.Store(true)
+	if fieldValue(r, 2) != 1 {
+		t.Fatalf("not connected: %+v", r)
+	}
+	if n, _ := h.counts(); n != 1 || early.Load() {
+		t.Errorf("held %d, response before the hold %v", n, early.Load())
 	}
 }

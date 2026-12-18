@@ -9,7 +9,9 @@ import (
 
 // holdConnParams sets the configured connection parameters on the new connection to addr, if they are for it. A
 // backend that can (ble.ConnParamsHolder) holds them until the link ends, setting them again whenever the device
-// asks for others; the others get one request, as from a client. A client's own request later takes over.
+// asks for others; the others get one request, as from a client. A client's own request later takes over. connect
+// calls it before telling the clients of the connection, so that such a request finds the hold; a hold returns
+// once it is set up, and does not wait for the controller.
 func (s *Server) holdConnParams(addr uint64, log *logx.Logger) {
 	o := s.cfg.ConnParams
 	if o == nil || !o.Devices.Has(addr) {

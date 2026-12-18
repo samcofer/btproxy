@@ -80,6 +80,7 @@ type fakeController struct {
 
 	mu    sync.Mutex
 	sends []ble.ConnParams
+	slow  func() // if set, called by send before it records and answers, as a controller slow to answer
 }
 
 func (c *fakeController) write(b []byte) {
@@ -89,6 +90,12 @@ func (c *fakeController) write(b []byte) {
 }
 
 func (c *fakeController) send(p ble.ConnParams) error {
+	c.mu.Lock()
+	slow := c.slow
+	c.mu.Unlock()
+	if slow != nil {
+		slow()
+	}
 	c.mu.Lock()
 	c.sends = append(c.sends, p)
 	c.mu.Unlock()
@@ -181,6 +188,47 @@ func TestHoldEnd(t *testing.T) {
 	}
 	if c.sent() != 0 {
 		t.Errorf("sent %d", c.sent())
+	}
+}
+
+// Ending a hold while it sends waits for the send, and the hold sends nothing after, so that a client's update that
+// follows stands.
+func TestHoldEndWaitsForSend(t *testing.T) {
+	h, c, _, done := startHold(t)
+	sending, answer := make(chan struct{}), make(chan struct{})
+	c.mu.Lock()
+	c.slow = func() { close(sending); <-answer }
+	c.mu.Unlock()
+	c.write(updateComplete(0, 0x40, asked)) // the device's request: the hold sends at once
+	select {
+	case <-sending:
+	case <-time.After(5 * time.Second):
+		t.Fatal("hold did not send")
+	}
+	ended := make(chan struct{})
+	go func() { h.end(); close(ended) }()
+	select {
+	case <-ended:
+		t.Fatal("end returned while the hold was sending")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(answer)
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Fatal("end did not return once the send was answered")
+	}
+	c.mu.Lock()
+	c.slow = nil
+	c.mu.Unlock()
+	c.write(updateComplete(0, 0x40, asked)) // the client's parameters, which a live hold would set over
+	select {
+	case <-done:
+	case <-time.After(holdPoll + 5*time.Second):
+		t.Fatal("hold did not end")
+	}
+	if n := c.sent(); n != 1 {
+		t.Errorf("%d sends, want the one under way only", n)
 	}
 }
 

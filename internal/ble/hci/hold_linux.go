@@ -37,11 +37,29 @@ var (
 
 // hold is one connection held to parameters.
 type hold struct {
-	stop chan struct{}
-	once sync.Once
+	// mu is held by run from its check of stop through a send, and by end, so that once end returns the hold
+	// sends nothing more: an update sent after it, as a client's, is the last.
+	mu   sync.Mutex
+	stop chan struct{} // closed by end
 }
 
-func (h *hold) end() { h.once.Do(func() { close(h.stop) }) }
+// end ends the hold, waiting for a send under way.
+func (h *hold) end() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.ended() {
+		close(h.stop)
+	}
+}
+
+func (h *hold) ended() bool {
+	select {
+	case <-h.stop:
+		return true
+	default:
+		return false
+	}
+}
 
 // HoldConnParams holds the LE connection to addr on the controller with the given index to p. After waiting a
 // little for the device's own request, it sends LE Connection Update, and sends it again whenever an LE Connection
@@ -99,7 +117,8 @@ func HoldConnParams(index uint16, addr uint64, p ble.ConnParams, log *logx.Logge
 	return nil
 }
 
-// releaseHold ends the hold on the connection to addr, if there is one, and reports whether there was.
+// releaseHold ends the hold on the connection to addr, if there is one, and reports whether there was. Once it
+// returns, the hold sends nothing more.
 func releaseHold(index uint16, addr uint64) bool {
 	key := holdKey{index, addr}
 	holdsMu.Lock()
@@ -119,12 +138,14 @@ func (h *hold) run(fd int, handle uint16, k *keeper, send func(ble.ConnParams) e
 	buf := make([]byte, 260)
 	checked := time.Now()
 	for {
-		select {
-		case <-h.stop:
+		h.mu.Lock()
+		if h.ended() {
+			h.mu.Unlock()
 			return
-		default:
 		}
-		if k.sendDue(time.Now()) && !k.sent(send(k.want), time.Now()) {
+		gone := k.sendDue(time.Now()) && !k.sent(send(k.want), time.Now())
+		h.mu.Unlock()
+		if gone {
 			log.Debug("connection gone, connection parameters no longer held")
 			return
 		}
