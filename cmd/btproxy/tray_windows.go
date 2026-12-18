@@ -303,7 +303,7 @@ func showMenu(wnd uintptr) {
 		appendMenu(menu, mfString|mfGrayed, idStatus, serviceStatusText())
 	} else {
 		st, nodes := tray.app.status()
-		appendMenu(menu, mfString|mfGrayed, idStatus, statusText(st, len(nodes)))
+		appendMenu(menu, mfString|mfGrayed, idStatus, statusText(st, len(nodes), tray.app.blockedAddrs()))
 	}
 	appendMenu(menu, mfSeparator, 0, "")
 	if canInstall() {

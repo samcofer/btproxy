@@ -84,15 +84,18 @@ func TestValidateSettings(t *testing.T) {
 
 func TestStatusText(t *testing.T) {
 	for _, c := range []struct {
-		st    api.Status
-		nodes int
-		want  string
+		st      api.Status
+		nodes   int
+		blocked []string
+		want    string
 	}{
-		{api.Status{}, 0, "Starting"},
-		{api.Status{Clients: 1, Connections: 2, AdvertRate: 12.4}, 1, "1 client, 2 connections, 12 adverts/s"},
-		{api.Status{Clients: 1, ScanFailed: true}, 1, "Bluetooth error: scanning stopped"},
+		{api.Status{}, 0, nil, "Starting"},
+		{api.Status{Clients: 1, Connections: 2, AdvertRate: 12.4}, 1, nil, "1 client, 2 connections, 12 adverts/s"},
+		{api.Status{Clients: 1, ScanFailed: true}, 1, nil, "Bluetooth error: scanning stopped"},
+		{api.Status{}, 0, []string{":6053"}, "API port blocked: :6053"},
+		{api.Status{Clients: 1, ScanFailed: true}, 1, []string{":6054"}, "API port blocked: :6054"},
 	} {
-		if got := statusText(c.st, c.nodes); got != c.want {
+		if got := statusText(c.st, c.nodes, c.blocked); got != c.want {
 			t.Errorf("%+v: %q, want %q", c.st, got, c.want)
 		}
 	}

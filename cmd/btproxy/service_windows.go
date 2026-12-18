@@ -63,8 +63,7 @@ func serviceMain(a *app) bool {
 		return false
 	}
 	restoreUIState(a)
-	go a.run()
-	err := svc.Run(serviceName, &service{a: a})
+	err := svc.Run(serviceName, &service{a: a, run: a.run})
 	if err != nil {
 		a.log.Error("service", "err", err)
 		os.Exit(1)
@@ -72,8 +71,11 @@ func serviceMain(a *app) bool {
 	return true
 }
 
-// service is the handler the service control manager talks to.
-type service struct{ a *app }
+// service is the handler the service control manager talks to. run serves the proxy; nil in tests.
+type service struct {
+	a   *app
+	run func()
+}
 
 // Execute reports the service running and turns Stop and Shutdown into a.stop. a.stop ends with serviceExit,
 // which sends here whether to restart: the service then stops with exit code 1, which the recovery actions
@@ -82,6 +84,14 @@ type service struct{ a *app }
 func (s *service) Execute(_ []string, req <-chan svc.ChangeRequest, status chan<- svc.Status) (bool, uint32) {
 	const accepts = svc.AcceptStop | svc.AcceptShutdown | svc.AcceptPowerEvent
 	status <- svc.Status{State: svc.Running, Accepts: accepts}
+	// The proxy starts only once the service control manager has the report: an error at the start (fatal,
+	// os.Exit) before it would end the service while it starts, which the recovery actions do not count as a
+	// failure, so nothing would restart it (#134). svc takes a status from the channel and then reports it, so
+	// the second send returns once the first is reported.
+	status <- svc.Status{State: svc.Running, Accepts: accepts}
+	if s.run != nil {
+		go s.run()
+	}
 	stopped := false
 	for {
 		select {

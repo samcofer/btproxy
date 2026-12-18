@@ -561,6 +561,21 @@ role; `-adapter`, `-bond-dir`, `-agent`, `-stall-timeout`, `-bluetoothd-restart`
 - Without a console, logs go to `%LOCALAPPDATA%\btproxy\btproxy.log` (rotated at 1 MB to `btproxy.log.1`,
   crash traces included); start errors show a message box.
 - One instance per listen address; a second one says so and exits.
+- An API port that Windows refuses (WSAEACCES, as for a port in a reserved block, below) does not stop the
+  proxy: it logs why, shows "API port blocked" in the tray and on the settings page, and tries again (after 1, 2,
+  5 and 10 s, then every 30 s) until the port is free. Other bind errors stop it, a port in use too: that is
+  most likely another btproxy on the same adapter, which the single instance check misses when the address is
+  written differently (`:6053`, `0.0.0.0:6053`). On Linux every bind error stops it.
+- Windows reserves blocks of TCP ports at boot for Hyper-V, WSL and Docker, inside the dynamic port range. Where
+  that range starts low (1024 on some PCs, rather than 49152), a block can land on 6053, and the proxy cannot
+  bind it until the block is freed. btproxy warns at start when the API or metrics port is in the dynamic range,
+  names the excluded range when a bind is refused, and keeps trying. To free the port, from an elevated prompt:
+  `net stop winnat`, then `net start winnat` once btproxy serves. To keep it from coming back:
+  `netsh int ipv4 set dynamicport tcp start=49152 num=16384`, and the same with `ipv6`.
+- btproxy also warns at start when the API or metrics port is one a Windows service uses (such as 445 or 3389),
+  and the settings page refuses such a port, or one inside a block Windows has reserved. A port under an
+  exclusion added with `netsh int ipv4 add excludedportrange` stays usable: WinNAT leaves it alone, and btproxy
+  can bind it.
 - Home Assistant needs TCP 6053 in and, for discovery, UDP 5353; Windows Firewall asks on first start.
 - On a laptop that switches between Ethernet and Wi-Fi, set a fixed `-mac`.
 
