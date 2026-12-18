@@ -128,6 +128,35 @@ func TestWritePrivate(t *testing.T) {
 	}
 }
 
+// With $BTPROXY_ENCRYPTION_KEY set, clearing the stored key is refused and the stored key kept: the restart would
+// otherwise come back with the environment's key, not without encryption as the client asked.
+func TestKeyStoreClearWithEnvKey(t *testing.T) {
+	if !api.Encryption {
+		t.Skip("built without encryption")
+	}
+	dir := t.TempDir()
+	keyFile := filepath.Join(dir, "key")
+	stored := bytes.Repeat([]byte{7}, 32)
+	if err := writeKeyFile(keyFile, stored); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BTPROXY_ENCRYPTION_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{8}, 32)))
+	a := keyApp(t, "-encryption-provision", "-encryption-key-file", keyFile, "-config", "")
+	key, store, fixed, err := a.keySetup()
+	if err != nil || store == nil || fixed != "" || !bytes.Equal(key, stored) {
+		t.Fatalf("key %x, store %+v, fixed %q, err %v; want the key file's key, saved there", key, store, fixed, err)
+	}
+	if err := store.save(nil); err == nil {
+		t.Fatal("clearing accepted although the environment's key would take over")
+	}
+	if got, err := encryptionKey("", keyFile, "", false); err != nil || !bytes.Equal(got, stored) {
+		t.Fatalf("stored key %x, %v after a refused clear, want it kept", got, err)
+	}
+	if err := store.save(bytes.Repeat([]byte{4}, 32)); err != nil {
+		t.Fatalf("a new key refused: %v", err)
+	}
+}
+
 // A key saved to the settings file keeps the other settings.
 func TestKeyStoreConfig(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")

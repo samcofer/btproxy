@@ -20,6 +20,9 @@ const keyRestartDelay = time.Second
 type keyStore struct {
 	file     string // -encryption-key-file
 	settings *app   // saves to the settings file, when there is no key file
+	// envKey is set when $BTPROXY_ENCRYPTION_KEY holds a key too. The stored key wins over it, but clearing the
+	// stored one would bring it back at the restart: a client asking for no encryption would get that key instead.
+	envKey bool
 }
 
 // keySetup reads the API key and decides where a key from Home Assistant goes. A nil store refuses keys from
@@ -42,9 +45,9 @@ func (a *app) keySetup() (key []byte, store *keyStore, fixed string, err error) 
 	case env != "" && a.str("encryption-key") == "" && (file == "" || !fileHasKey(file)):
 		return key, nil, "the key is given by $BTPROXY_ENCRYPTION_KEY", nil
 	case file != "":
-		return key, &keyStore{file: file}, "", nil
+		return key, &keyStore{file: file, envKey: env != ""}, "", nil
 	case a.configPath != "":
-		return key, &keyStore{settings: a}, "", nil
+		return key, &keyStore{settings: a, envKey: env != ""}, "", nil
 	}
 	return nil, nil, "", errors.New("-encryption-provision needs -encryption-key-file or a settings file (-config) to save the key in")
 }
@@ -57,6 +60,9 @@ func fileHasKey(path string) bool {
 
 // save stores key, or removes the stored one for nil.
 func (k *keyStore) save(key []byte) error {
+	if key == nil && k.envKey {
+		return errors.New("clearing the key would apply the one in $BTPROXY_ENCRYPTION_KEY: unset it first")
+	}
 	if k.file != "" {
 		return writeKeyFile(k.file, key)
 	}

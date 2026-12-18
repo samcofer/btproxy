@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/yuzi-co/btproxy/internal/jsonx"
@@ -81,7 +82,20 @@ type Server struct {
 	app  App
 	opt  Options
 	csrf string // embedded in the form; a POST must carry it
+
+	mu       sync.Mutex
+	guessing map[string]int // wrong-password answers being held back, by client address
+	guessN   int            // in all
 }
+
+// A wrong password is answered after guessDelay, to slow down guessing. The connection gives up its slot for
+// the wait (see Response.Delay), so the answers held back are limited instead: an address with
+// maxGuessesPerHost waiting, or maxGuesses waiting in all, is refused before its password is checked.
+const (
+	guessDelay        = time.Second
+	maxGuessesPerHost = 2
+	maxGuesses        = 64
+)
 
 // New returns the page for app. Without a password or token it refuses every request.
 func New(app App, opt Options) *Server {
@@ -158,14 +172,18 @@ func (s *Server) authorize(r *Request) *Response {
 	switch {
 	case s.opt.Password != "":
 		user, pass, ok := basicAuth(r.Header["authorization"])
+		if ok && !s.mayGuess(r.Remote) {
+			return text(429, "too many wrong passwords: try again in a moment")
+		}
 		if ok && equal(pass, s.opt.Password) {
 			return nil
 		}
+		resp := text(401, "password required", `WWW-Authenticate: Basic realm="btproxy", charset="UTF-8"`)
 		if ok {
-			s.opt.Log.Warn("ui: wrong password", "user", user)
-			time.Sleep(time.Second) // slows down guessing; the connection limit caps parallel guesses
+			s.opt.Log.Warn("ui: wrong password", "user", user, "from", r.Remote)
+			resp.Delay, resp.done = guessDelay, s.guessed(r.Remote)
 		}
-		return text(401, "password required", `WWW-Authenticate: Basic realm="btproxy", charset="UTF-8"`)
+		return resp
 	case s.opt.Token != "":
 		if equal(cookie(r.Header["cookie"], cookieName), s.opt.Token) {
 			return nil
@@ -173,6 +191,33 @@ func (s *Server) authorize(r *Request) *Response {
 		return text(403, "open the settings from the btproxy tray icon")
 	}
 	return text(403, "the settings page has no password")
+}
+
+// mayGuess tells whether a password from host may be checked now: not while it, or everyone together, has
+// too many wrong answers held back.
+func (s *Server) mayGuess(host string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.guessing[host] < maxGuessesPerHost && s.guessN < maxGuesses
+}
+
+// guessed counts a wrong answer held back for host, until the returned func runs.
+func (s *Server) guessed(host string) func() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.guessing == nil {
+		s.guessing = map[string]int{}
+	}
+	s.guessing[host]++
+	s.guessN++
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.guessing[host]--; s.guessing[host] <= 0 {
+			delete(s.guessing, host)
+		}
+		s.guessN--
+	}
 }
 
 func basicAuth(h string) (user, pass string, ok bool) {

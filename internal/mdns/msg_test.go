@@ -408,3 +408,13 @@ func TestLabel(t *testing.T) {
 		}
 	}
 }
+
+// Record types in the surrogate range, which a rune cannot hold, must keep their own keys.
+func TestRecordKeyKeepsType(t *testing.T) {
+	a := record{name: "x.local.", rtype: 0xd800, data: []byte{1}}
+	b := a
+	b.rtype = 0xd801
+	if a.key() == b.key() {
+		t.Fatalf("types %#x and %#x share the key %q", a.rtype, b.rtype, a.key())
+	}
+}
