@@ -52,6 +52,10 @@ func (linuxSystem) setChannels(index uint16, m ble.ChannelMap) error {
 	return hci.SetChannelClassification(index, m)
 }
 
+func (linuxSystem) openAdvRadio(index uint16) (ble.AdvRadio, error) {
+	return hci.OpenAdvertiser(index)
+}
+
 func (linuxSystem) stackRunning() bool {
 	running, _ := StackRunning()
 	return running
@@ -417,4 +421,11 @@ var _ ble.ConnParamsSetter = (*Adapter)(nil)
 // SetConnParams implements ble.ConnParamsSetter.
 func (a *Adapter) SetConnParams(addr uint64, p ble.ConnParams) error {
 	return hci.ConnUpdate(a.index, addr, p, a.log)
+}
+
+// AdvRadio implements ble.AdvRadioer: the raw HCI channel this adapter advertises on, for Home Assistant's
+// ble_adv integration. It is opened on the controller the proxy already drives; a controller the kernel stack
+// owns elsewhere answers the commands anyway, which is why the backend refuses to run beside bluetoothd.
+func (a *Adapter) AdvRadio() (ble.AdvRadio, error) {
+	return a.sys.openAdvRadio(a.index)
 }

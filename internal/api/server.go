@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/yuzi-co/btproxy/internal/ble"
+	"github.com/yuzi-co/btproxy/internal/bleadv"
 	"github.com/yuzi-co/btproxy/internal/logx"
 )
 
@@ -38,6 +39,10 @@ type Config struct {
 	// HideControls leaves out the Scanning switch and the restart buttons, for a host that runs the proxy and
 	// offers its own controls; commands for them are then ignored.
 	HideControls bool
+	// Adv sends the advertisements Home Assistant's ha-ble-adv integration asks for, see adv.go. Nil leaves
+	// its services, its event and its sensor out: a proxy without a radio that can advertise serves the
+	// Bluetooth integration alone.
+	Adv *bleadv.Transmitter
 }
 
 // A client that opens a connection and stalls is dropped, and quickly while it has proved nothing, so that
@@ -77,6 +82,7 @@ const (
 type Server struct {
 	cfg     Config
 	adapter ble.Adapter
+	adv     *bleadv.Transmitter // the ble_adv radio, or nil when the proxy does not advertise
 	log     *logx.Logger
 
 	keyChanged atomic.Bool // a key from a client was saved, and the restart that applies it is pending
@@ -139,7 +145,7 @@ func NewServer(cfg Config, adapter ble.Adapter, log *logx.Logger) *Server {
 		cfg.MaxConnections = 3
 	}
 	s := &Server{
-		cfg: cfg, adapter: adapter, log: log,
+		cfg: cfg, adapter: adapter, adv: cfg.Adv, log: log,
 		clients: map[*client]bool{}, conns: map[uint64]*btConn{}, scanKick: make(chan struct{}, 1),
 		helloTimeout: helloTimeout, setupTimeout: setupTimeout, disconnectDrain: disconnectDrain,
 		perHostMax: maxClientsPerHost,
@@ -357,9 +363,12 @@ func (s *Server) updateScan() {
 }
 
 // onAdvert encodes an advertisement into the batch being collected, copying its data, which is only valid
-// during the call. Advertisements the filter drops stop here, before the lock. The adapter has counted them
-// by then, so its stall watchdog and raw advertisement checks see every advertisement, filtered or not.
+// during the call. The ble_adv event goes out first, on its own terms: it is for another integration, and the
+// filter below is not what decides it. Advertisements the filter drops stop here, before the lock. The adapter
+// has counted them by then, so its stall watchdog and raw advertisement checks see every advertisement,
+// filtered or not.
 func (s *Server) onAdvert(a ble.Advert) {
+	s.fireAdvEvent(a)
 	if !s.cfg.AdvFilter.Allow(a) {
 		return
 	}

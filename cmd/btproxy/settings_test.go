@@ -24,7 +24,7 @@ func goodSettings() map[string]string {
 	return map[string]string{
 		"name": "btproxy-x", "friendly-name": "", "area": "", "mac": "", "bt-mac": "", "listen": ":6053", "mdns": "true",
 		"mdns-iface": "", "encryption-key": "", "encryption-provision": "false", "connections": "3", "scan-mode": "active", "adv-allow": "",
-		"adv-deny": "", "adv-deny-random": "false", "adapter": "hci0", "agent": "true", "raw-adverts": "auto",
+		"adv-deny": "", "adv-deny-random": "false", "ble-adv": "false", "adapter": "hci0", "agent": "true", "raw-adverts": "auto",
 		"scan-pause-on-connect": "true", "stall-timeout": "3m", "connect-retries": "2", "connect-retry-delay": "1s",
 		"bluetoothd-restart": "", "usb-reset": "false", "bond-dir": "/etc/btproxy", "debug": "false",
 		"update-check": "true",
@@ -65,6 +65,7 @@ func TestValidateSettings(t *testing.T) {
 		{"connect-retry-delay", "-1s"},
 		{"raw-adverts", "sometimes"},
 		{"usb-reset", "yes please"},
+		{"ble-adv", "yes please"},
 		{"adapter", "hci0,hci0"},
 		{"bond-dir", "btproxy"},
 		{"bond-dir", ""},

@@ -106,6 +106,8 @@ type system interface {
 	stackRunning() bool
 	// setChannels sends LE Set Host Channel Classification.
 	setChannels(index uint16, m ble.ChannelMap) error
+	// openAdvRadio opens the radio that puts advertisements on air, for Home Assistant's ble_adv integration.
+	openAdvRadio(index uint16) (ble.AdvRadio, error)
 }
 
 // Adapter implements ble.Adapter on the kernel's Bluetooth stack.
