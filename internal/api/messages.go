@@ -33,8 +33,11 @@ const (
 	msgSubscribeLogsResponse            = 29
 	msgSwitchCommandRequest             = 33
 	msgSubscribeHAServicesRequest       = 34
+	msgHomeassistantActionRequest       = 35
 	msgGetTimeResponse                  = 37
 	msgSubscribeHAStatesRequest         = 38
+	msgListEntitiesServicesResponse     = 41
+	msgExecuteServiceRequest            = 42
 	msgListEntitiesButtonResponse       = 61
 	msgButtonCommandRequest             = 62
 	msgSubscribeBTAdvertisements        = 66

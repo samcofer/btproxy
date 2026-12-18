@@ -117,6 +117,47 @@ func TestBasicAuth(t *testing.T) {
 	}
 }
 
+// Wrong passwords used to be held back for a second inside a connection slot, so a few parallel guesses closed
+// everyone else's connections. Now the wait gives up the slot, and an address with guesses waiting is refused
+// before its password is checked.
+func TestWrongPasswordsKeepSlotsFree(t *testing.T) {
+	_, _, base := newTestServer(t, Options{Password: "pw"})
+	var wg sync.WaitGroup
+	codes := make(chan int, 2*defaultLimits.conns)
+	for range 2 * defaultLimits.conns {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req, _ := http.NewRequest("GET", base+"/", nil)
+			req.SetBasicAuth("", "nope")
+			if resp, err := noRedirect.Do(req); err == nil {
+				resp.Body.Close()
+				codes <- resp.StatusCode
+			}
+		}()
+	}
+	time.Sleep(200 * time.Millisecond) // the guesses are in, the first ones waiting
+	start := time.Now()
+	if r, _ := get(t, base+"/", nil); r.StatusCode != 401 {
+		t.Fatalf("request during the guesses: %d", r.StatusCode)
+	}
+	if d := time.Since(start); d > 500*time.Millisecond {
+		t.Errorf("request during the guesses answered after %v: the guesses hold the slots", d)
+	}
+	wg.Wait()
+	close(codes)
+	n := map[int]int{}
+	for c := range codes {
+		n[c]++
+	}
+	if n[401] > maxGuessesPerHost || n[429] == 0 {
+		t.Errorf("answers %v, want at most %d wrong-password answers and the rest refused", n, maxGuessesPerHost)
+	}
+	if r, _ := get(t, base+"/", func(q *http.Request) { q.SetBasicAuth("", "pw") }); r.StatusCode != 200 {
+		t.Fatalf("right password once the guesses are answered: %d", r.StatusCode)
+	}
+}
+
 func TestTokenLogin(t *testing.T) {
 	_, _, base := newTestServer(t, Options{Token: "abc123"})
 	if r, _ := get(t, base+"/", nil); r.StatusCode != 403 {

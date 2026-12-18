@@ -417,6 +417,44 @@ func TestWithdrawnConnectNotRecorded(t *testing.T) {
 	}
 }
 
+// TestWithdrawnConnectFailureNotReported withdraws a connect, connects the address again, and only then lets the
+// first connect fail. Its failure was reported by the disconnect: reporting it again would fail the second connect
+// in Home Assistant, and counting it would lower the success rate for a connect nobody wanted.
+func TestWithdrawnConnectFailureNotReported(t *testing.T) {
+	var calls atomic.Int32
+	entered := make(chan struct{}, 2)
+	release1, release2, failed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	tc := startServer(t, testAdapter{connect: func(ble.Events) (ble.Conn, error) {
+		entered <- struct{}{}
+		if calls.Add(1) == 1 {
+			defer close(failed)
+			<-release1
+			return nil, errors.New("le-connection-abort-by-local")
+		}
+		<-release2
+		return &testConn{}, nil
+	}})
+	s := tc.s
+	tc.deviceRequest(reqConnectV3WithCache)
+	<-entered
+	tc.deviceRequest(reqDisconnect)
+	if r := tc.expect(msgBTDeviceConnectionResponse); fieldValue(r, 2) != 0 {
+		t.Fatalf("reported connected: %+v", r)
+	}
+	tc.deviceRequest(reqConnectV3WithCache)
+	<-entered
+	close(release1)
+	<-failed
+	time.Sleep(50 * time.Millisecond) // lets the first connect finish what follows the backend's return
+	close(release2)
+	if r := tc.expect(msgBTDeviceConnectionResponse); fieldValue(r, 2) != 1 {
+		t.Fatalf("second connect got %+v, want connected: the withdrawn connect's failure was reported", r)
+	}
+	if v, ok := s.connSuccessRate(); !ok || v != 100 {
+		t.Errorf("success rate %v (known %v), want 100: the withdrawn failure was counted", v, ok)
+	}
+}
+
 // svcConn is a testConn with one service, the battery service, for GetServices.
 type svcConn struct{ *testConn }
 

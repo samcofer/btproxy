@@ -25,7 +25,7 @@ func goodSettings() map[string]string {
 	return map[string]string{
 		"name": "btproxy-x", "friendly-name": "", "area": "", "mac": "", "bt-mac": "", "listen": ":6053", "mdns": "true",
 		"mdns-iface": "", "encryption-key": "", "encryption-provision": "false", "connections": "3", "scan-mode": "active", "adv-allow": "",
-		"adv-deny": "", "adv-deny-random": "false", "adapter": "hci0", "agent": "true", "raw-adverts": "auto",
+		"adv-deny": "", "adv-deny-random": "false", "ble-adv": "false", "adapter": "hci0", "agent": "true", "raw-adverts": "auto",
 		"scan-pause-on-connect": "true", "stall-timeout": "3m", "connect-retries": "2", "connect-retry-delay": "1s",
 		"bluetoothd-restart": "", "usb-reset": "false", "bond-dir": "/etc/btproxy", "debug": "false",
 		"update-check": "true", "conn-interval": "", "conn-latency": "0", "conn-supervision-timeout": "4s",
@@ -67,6 +67,7 @@ func TestValidateSettings(t *testing.T) {
 		{"connect-retry-delay", "-1s"},
 		{"raw-adverts", "sometimes"},
 		{"usb-reset", "yes please"},
+		{"ble-adv", "yes please"},
 		{"adapter", "hci0,hci0"},
 		{"bond-dir", "btproxy"},
 		{"bond-dir", ""},
@@ -131,15 +132,18 @@ func TestConnParamsFlags(t *testing.T) {
 
 func TestStatusText(t *testing.T) {
 	for _, c := range []struct {
-		st    api.Status
-		nodes int
-		want  string
+		st      api.Status
+		nodes   int
+		blocked []string
+		want    string
 	}{
-		{api.Status{}, 0, "Starting"},
-		{api.Status{Clients: 1, Connections: 2, AdvertRate: 12.4}, 1, "1 client, 2 connections, 12 adverts/s"},
-		{api.Status{Clients: 1, ScanFailed: true}, 1, "Bluetooth error: scanning stopped"},
+		{api.Status{}, 0, nil, "Starting"},
+		{api.Status{Clients: 1, Connections: 2, AdvertRate: 12.4}, 1, nil, "1 client, 2 connections, 12 adverts/s"},
+		{api.Status{Clients: 1, ScanFailed: true}, 1, nil, "Bluetooth error: scanning stopped"},
+		{api.Status{}, 0, []string{":6053"}, "API port blocked: :6053"},
+		{api.Status{Clients: 1, ScanFailed: true}, 1, []string{":6054"}, "API port blocked: :6054"},
 	} {
-		if got := statusText(c.st, c.nodes); got != c.want {
+		if got := statusText(c.st, c.nodes, c.blocked); got != c.want {
 			t.Errorf("%+v: %q, want %q", c.st, got, c.want)
 		}
 	}

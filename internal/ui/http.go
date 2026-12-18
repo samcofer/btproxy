@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/yuzi-co/btproxy/internal/logx"
@@ -39,6 +40,7 @@ type Request struct {
 	Query  url.Values        // from the request target
 	Header map[string]string // lower-case names; repeated headers joined with ", "
 	Body   []byte
+	Remote string // the client's address, without the port
 }
 
 // Response is what a handler returns.
@@ -47,6 +49,10 @@ type Response struct {
 	Type    string   // Content-Type
 	Headers []string // further "Name: value" lines
 	Body    []byte
+	// Delay holds the response back, after the connection has given up its slot: a client waiting on it must
+	// not keep others out. done, if set, runs once the response is sent or abandoned.
+	Delay time.Duration
+	done  func()
 }
 
 // httpError is a request the parser rejects, with the status to answer.
@@ -76,8 +82,10 @@ func serve(l net.Listener, handle func(*Request) *Response, log *logx.Logger, li
 		select {
 		case sem <- struct{}{}:
 			go func() {
-				defer func() { <-sem }()
-				serveConn(c, handle, lim.ioTimeout)
+				var once sync.Once
+				release := func() { once.Do(func() { <-sem }) }
+				defer release()
+				serveConn(c, handle, lim.ioTimeout, release)
 			}()
 		default:
 			c.Close()
@@ -85,7 +93,8 @@ func serve(l net.Listener, handle func(*Request) *Response, log *logx.Logger, li
 	}
 }
 
-func serveConn(c net.Conn, handle func(*Request) *Response, ioTimeout time.Duration) {
+// serveConn answers one request on c. release gives up the connection's slot, for a delayed response.
+func serveConn(c net.Conn, handle func(*Request) *Response, ioTimeout time.Duration, release func()) {
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(ioTimeout))
 	req, err := readRequest(bufio.NewReaderSize(c, 4096))
@@ -96,9 +105,27 @@ func serveConn(c net.Conn, handle func(*Request) *Response, ioTimeout time.Durat
 	case err != nil:
 		return // timeout or the client went away
 	default:
+		req.Remote = remoteHost(c)
 		resp = handle(req)
 	}
+	if resp.done != nil {
+		defer resp.done()
+	}
+	if resp.Delay > 0 {
+		release()
+		time.Sleep(resp.Delay)
+		c.SetDeadline(time.Now().Add(ioTimeout))
+	}
 	c.Write(resp.bytes())
+}
+
+// remoteHost is the address c comes from, without the port.
+func remoteHost(c net.Conn) string {
+	a := c.RemoteAddr().String()
+	if h, _, err := net.SplitHostPort(a); err == nil {
+		return h
+	}
+	return a
 }
 
 // readRequest parses one request. Errors that deserve an answer are *httpError.
@@ -215,6 +242,8 @@ func reason(status int) string {
 		return "Content Too Large"
 	case 415:
 		return "Unsupported Media Type"
+	case 429:
+		return "Too Many Requests"
 	case 431:
 		return "Request Header Fields Too Large"
 	case 501:

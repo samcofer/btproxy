@@ -384,6 +384,7 @@ Home Assistant discovers it over mDNS. Otherwise add it by hand: Add integration
 | `-connections` | `3` | connection slots per adapter |
 | `-scan-mode` | `active` | `active` or `passive` |
 | `-adv-allow`, `-adv-deny`, `-adv-deny-random` | | see [Advertisement filter](#advertisement-filter) |
+| `-ble-adv` | `false` | send advertisements for Home Assistant's `ble_adv` integration; see [BLE advertisements for ble_adv](#ble-advertisements-for-ble_adv) (kernel backend) |
 | `-scan-pause-on-connect` | `true` | stop scanning while connecting; see [Scan pause and connect retries](#scan-pause-and-connect-retries) (bluez, kernel and winrt backends) |
 | `-connect-retries` | `3` | retries of a connect that fails at once on the radio or loses the link right after; `0` disables (bluez, kernel and winrt backends) |
 | `-connect-retry-delay` | `1s` | wait before the first connect retry; doubles before each further one (bluez, kernel and winrt backends) |
@@ -563,6 +564,21 @@ role; `-adapter`, `-bond-dir`, `-agent`, `-stall-timeout`, `-bluetoothd-restart`
 - Without a console, logs go to `%LOCALAPPDATA%\btproxy\btproxy.log` (rotated at 1 MB to `btproxy.log.1`,
   crash traces included); start errors show a message box.
 - One instance per listen address; a second one says so and exits.
+- An API port that Windows refuses (WSAEACCES, as for a port in a reserved block, below) does not stop the
+  proxy: it logs why, shows "API port blocked" in the tray and on the settings page, and tries again (after 1, 2,
+  5 and 10 s, then every 30 s) until the port is free. Other bind errors stop it, a port in use too: that is
+  most likely another btproxy on the same adapter, which the single instance check misses when the address is
+  written differently (`:6053`, `0.0.0.0:6053`). On Linux every bind error stops it.
+- Windows reserves blocks of TCP ports at boot for Hyper-V, WSL and Docker, inside the dynamic port range. Where
+  that range starts low (1024 on some PCs, rather than 49152), a block can land on 6053, and the proxy cannot
+  bind it until the block is freed. btproxy warns at start when the API or metrics port is in the dynamic range,
+  names the excluded range when a bind is refused, and keeps trying. To free the port, from an elevated prompt:
+  `net stop winnat`, then `net start winnat` once btproxy serves. To keep it from coming back:
+  `netsh int ipv4 set dynamicport tcp start=49152 num=16384`, and the same with `ipv6`.
+- btproxy also warns at start when the API or metrics port is one a Windows service uses (such as 445 or 3389),
+  and the settings page refuses such a port, or one inside a block Windows has reserved. A port under an
+  exclusion added with `netsh int ipv4 add excludedportrange` stays usable: WinNAT leaves it alone, and btproxy
+  can bind it.
 - Home Assistant needs TCP 6053 in and, for discovery, UDP 5353; Windows Firewall asks on first start.
 - On a laptop that switches between Ethernet and Wi-Fi, set a fixed `-mac`.
 
@@ -745,6 +761,24 @@ trackers, but also phone presence (iBeacon apps, Private BLE Device).
 
 Only forwarding is filtered, not scan watchdogs or connections. Home Assistant connects through a proxy that
 heard the device, so do not filter out devices that should connect through this one, such as bonded ones.
+
+### BLE advertisements for ble_adv
+
+With `-ble-adv`, the proxy also does what ESPHome's `ble_adv_proxy` component does for the
+[ha-ble-adv](https://github.com/NicoIIT/ha-ble-adv) custom integration, which drives lamps and fans by sending
+the packets their remote control would. It lists the component's `setup_svc_v0`, `adv_svc` and `adv_svc_v1`
+services and its `ble_adv_proxy_name` sensor, puts the packets Home Assistant sends on air, and fires the
+`esphome.ble_adv.raw_adv` event for the advertisements it hears, which the integration decodes.
+
+- Kernel backend on Linux only, with `CAP_NET_RAW`. The proxy sends the LE advertising commands itself on a raw
+  HCI socket, legacy or extended as the controller's feature list says. The kernel does not know about this
+  advertising, so do not use it on an adapter that advertises for something else.
+- Off by default: it lets any API client make the host transmit what it sends. Without an encryption key that is
+  any host that can reach the API, and the proxy warns about it at start. Use it with a key.
+- `-adv-allow` and `-adv-deny` filter what Home Assistant's Bluetooth integration gets, not the events: the
+  ha-ble-adv integration has its own filters, which it sets through `setup_svc_v0`.
+- Up to 16 packets wait to go on air, and when more arrive the oldest waiting one is dropped. One burst lasts
+  at most 30 s.
 
 ## Encryption
 

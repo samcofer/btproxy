@@ -48,6 +48,8 @@ type fakeKernel struct {
 
 	chanMaps []ble.ChannelMap // channel classifications sent
 	chanErr  error
+
+	radio *fakeRadio // the advertising radio handed out
 }
 
 func isWindows() bool { return runtime.GOOS == "windows" }
@@ -156,6 +158,46 @@ func (k *fakeKernel) setChannels(_ uint16, m ble.ChannelMap) error {
 	}
 	k.chanMaps = append(k.chanMaps, m)
 	return k.chanErr
+}
+
+// fakeRadio is the advertising radio of a controller that takes what it is given.
+type fakeRadio struct {
+	mu      sync.Mutex
+	params  []uint16
+	data    [][]byte
+	enabled []bool
+	refuse  error
+}
+
+func (r *fakeRadio) SetParams(interval uint16) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.refuse != nil {
+		return r.refuse
+	}
+	r.params = append(r.params, interval)
+	return nil
+}
+
+func (r *fakeRadio) SetData(payload []byte) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.data = append(r.data, append([]byte(nil), payload...))
+	return nil
+}
+
+func (r *fakeRadio) SetEnabled(on bool) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.enabled = append(r.enabled, on)
+	return nil
+}
+
+func (k *fakeKernel) openAdvRadio(uint16) (ble.AdvRadio, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.radio = &fakeRadio{}
+	return k.radio, nil
 }
 
 func (k *fakeKernel) channelMaps() []ble.ChannelMap {

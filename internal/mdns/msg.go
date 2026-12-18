@@ -234,7 +234,10 @@ type record struct {
 
 // key is the record's identity: name, type and data. The known-answer check and the maps of answered and sent
 // records all go by it, so that a record cannot match under one and not the others.
-func (r record) key() string { return r.name + "/" + string(rune(r.rtype)) + "/" + string(r.data) }
+// The type goes in as its two bytes: as a rune, every type from 0xd800 to 0xdfff became U+FFFD.
+func (r record) key() string {
+	return r.name + "/" + string([]byte{byte(r.rtype >> 8), byte(r.rtype)}) + "/" + string(r.data)
+}
 
 // knows reports whether the querier lists r among its known answers with a TTL of at least half of r's, in
 // which case r must not be sent again (RFC 6762 section 7.1).

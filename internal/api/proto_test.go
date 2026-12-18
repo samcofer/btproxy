@@ -211,6 +211,9 @@ func TestProtoMessageIDs(t *testing.T) {
 		{"SubscribeLogsResponse", msgSubscribeLogsResponse},
 		{"SwitchCommandRequest", msgSwitchCommandRequest},
 		{"SubscribeHomeassistantServicesRequest", msgSubscribeHAServicesRequest},
+		{"HomeassistantActionRequest", msgHomeassistantActionRequest},
+		{"ListEntitiesServicesResponse", msgListEntitiesServicesResponse},
+		{"ExecuteServiceRequest", msgExecuteServiceRequest},
 		{"GetTimeResponse", msgGetTimeResponse},
 		{"SubscribeHomeAssistantStatesRequest", msgSubscribeHAStatesRequest},
 		{"ListEntitiesButtonResponse", msgListEntitiesButtonResponse},
@@ -295,6 +298,14 @@ func TestProtoEnums(t *testing.T) {
 		{"BluetoothScannerState", "BLUETOOTH_SCANNER_STATE_STOPPED", int(ble.ScanStopped)},
 		{"BluetoothScannerMode", "BLUETOOTH_SCANNER_MODE_PASSIVE", int(ble.ScanPassive)},
 		{"BluetoothScannerMode", "BLUETOOTH_SCANNER_MODE_ACTIVE", int(ble.ScanActive)},
+		{"ServiceArgType", "SERVICE_ARG_TYPE_BOOL", int(argBool)},
+		{"ServiceArgType", "SERVICE_ARG_TYPE_INT", int(argInt)},
+		{"ServiceArgType", "SERVICE_ARG_TYPE_FLOAT", int(argFloat)},
+		{"ServiceArgType", "SERVICE_ARG_TYPE_STRING", int(argString)},
+		{"ServiceArgType", "SERVICE_ARG_TYPE_BOOL_ARRAY", int(argBoolArray)},
+		{"ServiceArgType", "SERVICE_ARG_TYPE_INT_ARRAY", int(argIntArray)},
+		{"ServiceArgType", "SERVICE_ARG_TYPE_FLOAT_ARRAY", int(argFloatArray)},
+		{"ServiceArgType", "SERVICE_ARG_TYPE_STRING_ARRAY", int(argStringArray)},
 	} {
 		if v, ok := sc.enums[c.enum][c.name]; !ok {
 			t.Errorf("api.proto has no %s.%s", c.enum, c.name)
