@@ -508,6 +508,12 @@ func (s *Server) connect(c *client, addr uint64, addrType uint32) {
 		Withdrawn: a.withdrawn,
 	})
 	if err != nil {
+		if a.withdrawn() {
+			// The disconnect that withdrew it has reported the end already, and the address may have a newer
+			// connect running that a second report would fail. Like a withdrawn success, not counted.
+			log.Info("connect withdrawn, then failed", "err", err)
+			return
+		}
 		log.Warn("connect failed", "err", err)
 		s.recordConnect(false)
 		a.ended(gattError)

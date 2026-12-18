@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
@@ -236,4 +237,52 @@ func TestServiceStopDuringRestart(t *testing.T) {
 			t.Errorf("restart, stop requested %v: Execute = %v, want %v", stop, got, want)
 		}
 	}
+}
+
+// The control tray turns the running service's status into its menu line; a blocked API port comes first,
+// since Home Assistant cannot reach the proxy at all.
+func TestServiceStatusLine(t *testing.T) {
+	for _, c := range []struct {
+		m    map[string]string
+		want string
+	}{
+		{map[string]string{"Home Assistant": "1 client connected", "Connections": "2", "Advertisements": "12.4/s",
+			"API port blocked": "none"},
+			"Service: 1 client, 2 connections, 12.4 adverts/s"},
+		{map[string]string{"Scanner": "failed (Bluetooth off or unavailable?)"}, "Service: Bluetooth error, scanning stopped"},
+		{map[string]string{"Scanner": "failed", "API port blocked": ":6053"},
+			"Service: API port blocked: :6053"},
+	} {
+		if got := serviceStatusLine(c.m); got != c.want {
+			t.Errorf("%v: %q, want %q", c.m, got, c.want)
+		}
+	}
+}
+
+// The proxy starts only once the service reports running. A start error that exited before that would leave
+// the service manager without a crash to recover from: the service stayed stopped for a day (#134).
+func TestServiceRunsAfterRunning(t *testing.T) {
+	a, err := newApp(flag.NewFlagSet("btproxy", flag.ContinueOnError), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, status := make(chan svc.ChangeRequest), make(chan svc.Status, 4)
+	reported := make(chan int, 1)
+	done := make(chan struct{})
+	go func() {
+		(&service{a: a, run: func() { reported <- len(status) }}).Execute(nil, req, status)
+		close(done)
+	}()
+	select {
+	case n := <-reported:
+		if n == 0 {
+			t.Error("the proxy started before the service reported running")
+		} else if st := <-status; st.State != svc.Running {
+			t.Errorf("first status %v", st.State)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the proxy did not start")
+	}
+	serviceStop <- false
+	<-done
 }

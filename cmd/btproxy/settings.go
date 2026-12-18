@@ -436,6 +436,7 @@ type app struct {
 	config     map[string]string // the settings file as loaded or last saved
 	configErr  error
 	nodes      []appNode
+	blocked    []string // listen addresses that could not be bound yet
 	responders []*mdns.Responder
 	uiAddr     string // the settings page's address, once it serves
 	uiToken    string
@@ -448,6 +449,7 @@ type app struct {
 }
 
 type appNode struct {
+	index   int // in the planned nodes
 	name    string
 	adapter ble.Adapter
 	addr    string // listen address
@@ -592,10 +594,24 @@ func (a *app) keyElsewhere() bool {
 	return a.cmdline["encryption-key-file"] || os.Getenv("BTPROXY_ENCRYPTION_KEY") != ""
 }
 
-func (a *app) addNode(name string, adapter ble.Adapter, l net.Listener, srv *api.Server) {
+// addNode adds the node with the planned index i once it serves, in its place among the others: one whose port
+// was blocked comes in late.
+func (a *app) addNode(i int, name string, adapter ble.Adapter, l net.Listener, srv *api.Server) {
 	a.mu.Lock()
-	a.nodes = append(a.nodes, appNode{name: name, adapter: adapter, addr: l.Addr().String(), srv: srv})
-	a.mu.Unlock()
+	defer a.mu.Unlock()
+	n := appNode{index: i, name: name, adapter: adapter, addr: l.Addr().String(), srv: srv}
+	at, _ := slices.BinarySearchFunc(a.nodes, i, func(n appNode, i int) int { return n.index - i })
+	a.nodes = slices.Insert(a.nodes, at, n)
+}
+
+// firstAdapter returns the adapter of the first planned node, nil until it serves.
+func (a *app) firstAdapter() ble.Adapter {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.nodes) == 0 || a.nodes[0].index != 0 {
+		return nil
+	}
+	return a.nodes[0].adapter
 }
 
 // envUI carries the settings page's address and token across a restart, so the open page finds it again.
@@ -732,8 +748,11 @@ func plural(n int, one string) string {
 	return strconv.Itoa(n) + " " + one + "s"
 }
 
-// statusText is the one-line status of the tray menu.
-func statusText(st api.Status, nodes int) string {
+// statusText is the one-line status of the tray menu. blocked are the API addresses not bound yet.
+func statusText(st api.Status, nodes int, blocked []string) string {
+	if len(blocked) > 0 {
+		return "API port blocked: " + strings.Join(blocked, ", ")
+	}
 	if nodes == 0 {
 		return "Starting"
 	}
@@ -763,12 +782,23 @@ func (p settingsPage) Status() []ui.KV {
 		{Key: "Advertisements", Value: strconv.FormatFloat(float64(st.AdvertRate), 'f', 1, 32) + "/s"},
 		{Key: "Scanner", Value: scanner},
 	}
+	// Both rows are always there: the open page updates the rows it has, and adds or removes none.
+	serving := "none"
 	if len(nodes) > 0 {
 		var names []string
 		for _, n := range nodes {
 			names = append(names, n.name+" on "+n.addr)
 		}
-		kv = append(kv, ui.KV{Key: "Serving", Value: strings.Join(names, ", ")})
+		serving = strings.Join(names, ", ")
+	}
+	kv = append(kv, ui.KV{Key: "Serving", Value: serving})
+	if listenRetries {
+		// Why is in the log and under Last problem; the control tray shows the addresses as they are.
+		blocked := "none"
+		if b := a.blockedAddrs(); len(b) > 0 {
+			blocked = strings.Join(b, ", ")
+		}
+		kv = append(kv, ui.KV{Key: "API port blocked", Value: blocked})
 	}
 	last := "none"
 	if line, at := a.problems.lastProblem(); line != "" {
@@ -828,19 +858,13 @@ func (a *app) field(s setting) ui.Field {
 	case s.readOnly != "":
 		f.Locked = s.readOnly + ", so it is changed in the settings file or on the command line only."
 	}
-	if s.name == "mac" {
-		a.mu.Lock()
-		if len(a.nodes) > 0 {
-			f.Placeholder = "detected: " + hostMAC(a.nodes[0].adapter)
+	if first := a.firstAdapter(); first != nil {
+		switch s.name {
+		case "mac":
+			f.Placeholder = "detected: " + hostMAC(first)
+		case "bt-mac":
+			f.Placeholder = "adapter: " + ble.FormatMAC(first.MAC())
 		}
-		a.mu.Unlock()
-	}
-	if s.name == "bt-mac" {
-		a.mu.Lock()
-		if len(a.nodes) > 0 {
-			f.Placeholder = "adapter: " + ble.FormatMAC(a.nodes[0].adapter.MAC())
-		}
-		a.mu.Unlock()
 	}
 	return f
 }
@@ -861,6 +885,13 @@ func (p settingsPage) Save(values map[string]string) (map[string]string, bool, e
 	for k := range errs {
 		if _, edited := values[k]; !edited {
 			delete(errs, k) // a problem in a locked field is not the form's to fix
+		}
+	}
+	for _, k := range []string{"listen", "metrics"} {
+		if v, ok := values[k]; ok && errs[k] == "" && v != a.flagValue(k) {
+			if err := checkPorts(v); err != nil {
+				errs[k] = err.Error()
+			}
 		}
 	}
 	if v, ok := values["autostart"]; ok && len(errs) == 0 {
